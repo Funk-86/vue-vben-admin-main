@@ -23,7 +23,12 @@ import {
   getMySalaryById,
   getMySalaryList,
 } from '#/api/hr';
-import { SALARY_STATUS_MAP } from '#/views/hr/constants';
+import {
+  SALARY_STATUS_MAP,
+  SALARY_STATUS_COLOR,
+  statusTagColor,
+} from '#/views/hr/constants';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 const loading = ref(false);
 const exportLoading = ref(false);
@@ -110,7 +115,7 @@ onMounted(() => loadData());
       :columns="columns"
       :data-source="list"
       :loading="loading"
-      :pagination="pagination"
+      :pagination="hrTablePagination(pagination)"
       row-key="id"
       @change="
         (pag) =>
@@ -119,7 +124,7 @@ onMounted(() => loadData());
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'status'">
-          <Tag color="green">{{ SALARY_STATUS_MAP[record.status] }}</Tag>
+          <Tag :color="statusTagColor(SALARY_STATUS_COLOR, record.status)">{{ SALARY_STATUS_MAP[record.status] }}</Tag>
         </template>
         <template v-else-if="column.key === 'action'">
           <Button size="small" type="link" @click="openDetail(record as any)">

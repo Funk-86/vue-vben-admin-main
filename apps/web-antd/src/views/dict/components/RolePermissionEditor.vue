@@ -18,12 +18,14 @@ const props = defineProps<{
 }>();
 
 const ROLE_HINT: Record<string, string> = {
+  CANDIDATE: 'candidate',
   DEPT_MANAGER: 'management',
   EMPLOYEE: 'employee',
   HR_ADMIN: 'hr',
   HR_COMP: 'comp',
   HR_ER: 'er',
   HR_SSC: 'ssc',
+  INTERVIEWER: 'interviewer',
   SUPER_ADMIN: 'admin',
 };
 

@@ -19,8 +19,10 @@ import {
 import dayjs from 'dayjs';
 
 import { getOperationLogDetail, getOperationLogs } from '#/api/hr';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 import '#/views/hr/hr-common.css';
+
 const loading = ref(false);
 const detailLoading = ref(false);
 const list = ref<OperationLogVO[]>([]);
@@ -180,12 +182,7 @@ onMounted(() => {
       :columns="columns"
       :data-source="list"
       :loading="loading"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        showSizeChanger: true,
-      }"
+      :pagination="hrTablePagination(pagination)"
       :scroll="{ x: 1200 }"
       row-key="id"
       @change="handleTableChange"

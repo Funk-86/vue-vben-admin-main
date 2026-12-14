@@ -1,5 +1,11 @@
 <script lang="ts" setup>
-import type { ApplicationVO, JobPostVO } from '#/api/hr/recruit';
+import type { DepartmentVO, PositionVO } from '#/api/hr';
+import type { InterviewReportVO } from '#/api/hr/interview';
+import type {
+  ApplicationVO,
+  CandidateAccountVO,
+  JobPostVO,
+} from '#/api/hr/recruit';
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -21,6 +27,7 @@ import {
   Textarea,
 } from 'ant-design-vue';
 
+import { getDepartmentTree, getPositionsByDept } from '#/api/hr';
 import {
   createInterview,
   getReport,
@@ -28,14 +35,20 @@ import {
   listRecordings,
 } from '#/api/hr/interview';
 import {
+  createCandidateAccount,
   createInvite,
   createJob,
   decideApplication,
   listApplications,
+  listCandidateAccounts,
   listJobs,
   reopenApplication,
+  resetCandidatePassword,
+  updateCandidateStatus,
   updateJob,
 } from '#/api/hr/recruit';
+import { flattenDepartmentOptions } from '#/views/hr/constants';
+import { ensureVideoDuration } from '#/utils/hr/fix-webm-duration';
 import {
   APP_STATUS_COLOR,
   APP_STATUS_LABEL,
@@ -44,6 +57,7 @@ import {
   jobStatusLabel,
 } from '#/views/hr/recruit/status';
 import { useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 import '#/views/hr/hr-common.css';
 
@@ -75,15 +89,129 @@ const appQuery = reactive({
 });
 
 const jobModalOpen = ref(false);
+const jobDetailOpen = ref(false);
+const jobDetail = ref<JobPostVO | null>(null);
 const jobEditingId = ref<null | number>(null);
-const jobForm = reactive({ jdText: '', title: '' });
+const jobForm = reactive({
+  deptId: undefined as number | undefined,
+  jdText: '',
+  positionId: undefined as number | undefined,
+  title: '',
+});
+const deptTree = ref<DepartmentVO[]>([]);
+const positions = ref<PositionVO[]>([]);
+const deptOptions = computed(() => flattenDepartmentOptions(deptTree.value));
+const positionOptions = computed(() =>
+  positions.value.map((pos) => ({
+    label: pos.positionName,
+    value: pos.id,
+  })),
+);
 
 const detailOpen = ref(false);
 const detailTitle = ref('');
 const detailLoading = ref(false);
-const detailReport = ref<null | Record<string, unknown>>(null);
+const detailReport = ref<InterviewReportVO | null>(null);
 const detailProctors = ref<any[]>([]);
 const detailRecordings = ref<any[]>([]);
+
+const candidateLoading = ref(false);
+const candidates = ref<CandidateAccountVO[]>([]);
+const candidateKeyword = ref('');
+const candidatePag = reactive({ current: 1, pageSize: 10, total: 0 });
+const candidateModalOpen = ref(false);
+const candidateForm = reactive({ password: '', username: '' });
+const pwdModalOpen = ref(false);
+const pwdTarget = ref<CandidateAccountVO | null>(null);
+const pwdForm = reactive({ password: '' });
+
+const candidateColumns = [
+  { dataIndex: 'username', title: '用户名', width: 160 },
+  { dataIndex: 'status', key: 'status', title: '状态', width: 100 },
+  { dataIndex: 'createdAt', title: '创建时间', width: 180 },
+  { dataIndex: 'lastLogin', title: '最近登录', width: 180 },
+  { key: 'action', title: '操作', width: 260 },
+];
+
+async function loadCandidates() {
+  if (!canManage.value) return;
+  candidateLoading.value = true;
+  try {
+    const res = await listCandidateAccounts(candidateKeyword.value.trim() || undefined);
+    candidates.value = Array.isArray(res) ? res : [];
+    candidatePag.total = candidates.value.length;
+    candidatePag.current = 1;
+  } finally {
+    candidateLoading.value = false;
+  }
+}
+
+function openCreateCandidate() {
+  candidateForm.username = '';
+  candidateForm.password = '';
+  candidateModalOpen.value = true;
+}
+
+async function saveCandidate() {
+  if (!candidateForm.username.trim() || candidateForm.username.trim().length < 3) {
+    message.warning('用户名至少 3 位');
+    return;
+  }
+  if (!candidateForm.password || candidateForm.password.length < 6) {
+    message.warning('密码至少 6 位');
+    return;
+  }
+  await createCandidateAccount({
+    password: candidateForm.password,
+    username: candidateForm.username.trim(),
+  });
+  message.success('已创建求职者账户');
+  candidateModalOpen.value = false;
+  await loadCandidates();
+}
+
+async function toggleCandidateStatus(row: CandidateAccountVO) {
+  const next = row.status === 1 ? 0 : 1;
+  await updateCandidateStatus(row.id, next as 0 | 1);
+  message.success(next === 1 ? '已启用' : '已禁用');
+  await loadCandidates();
+}
+
+function openResetPwd(row: CandidateAccountVO) {
+  pwdTarget.value = row;
+  pwdForm.password = '';
+  pwdModalOpen.value = true;
+}
+
+async function saveResetPwd() {
+  if (!pwdTarget.value) return;
+  if (!pwdForm.password || pwdForm.password.length < 6) {
+    message.warning('密码至少 6 位');
+    return;
+  }
+  await resetCandidatePassword(pwdTarget.value.id, pwdForm.password);
+  message.success('密码已重置');
+  pwdModalOpen.value = false;
+}
+const PROCTOR_LABEL: Record<string, string> = {
+  TAB_HIDDEN: '切换标签页',
+  WINDOW_BLUR: '窗口失焦',
+  CAMERA_OFF: '摄像头关闭',
+};
+
+const PROCTOR_DETAIL_LABEL: Record<string, string> = {
+  'window blur': '浏览器窗口失去焦点',
+  'page hidden': '页面被切换到后台',
+  'video muted': '摄像头画面被关闭',
+  'video ended': '摄像头画面中断',
+};
+
+const DIMENSION_LABEL: Record<string, string> = {
+  clarity: '表达清晰度',
+  depth: '技术深度',
+  structure: '回答结构',
+  fit: '岗位匹配度',
+};
 
 const statusFilterOptions = Object.entries(APP_STATUS_LABEL).map(
   ([value, label]) => ({
@@ -93,9 +221,11 @@ const statusFilterOptions = Object.entries(APP_STATUS_LABEL).map(
 );
 
 const jobColumns = [
-  { dataIndex: 'title', title: '岗位标题', ellipsis: true },
-  { dataIndex: 'status', title: '状态', width: 110 },
-  { dataIndex: 'createdAt', title: '创建时间', width: 180 },
+  { dataIndex: 'title', title: '招聘标题', width: 200, ellipsis: true },
+  { dataIndex: 'deptName', title: '部门', width: 120, ellipsis: true },
+  { dataIndex: 'positionName', title: '岗位', width: 160, ellipsis: true },
+  { dataIndex: 'status', title: '状态', width: 100 },
+  { dataIndex: 'createdAt', title: '创建时间', width: 170 },
   { key: 'action', title: '操作', width: 280 },
 ];
 
@@ -108,10 +238,114 @@ const appColumns = [
   { key: 'action', title: '操作', width: 420 },
 ];
 
+const proctorColumns = [
+  { key: 'eventType', title: '类型', width: 140 },
+  { key: 'occurredAt', title: '时间', width: 180 },
+  { key: 'detail', title: '详情' },
+];
+
 function formatTime(v?: string) {
   if (!v) return '-';
-  return String(v).replace('T', ' ').slice(0, 19);
+  const s = String(v).trim();
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) {
+      return d
+        .toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
+        .slice(0, 19);
+    }
+  }
+  return s.replace('T', ' ').slice(0, 19);
 }
+
+function proctorLabel(type?: string) {
+  if (!type) return '-';
+  return PROCTOR_LABEL[type] ?? type;
+}
+
+function proctorDetail(detail?: string) {
+  if (!detail) return '—';
+  return PROCTOR_DETAIL_LABEL[detail] ?? detail;
+}
+
+function formatReportList(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (Array.isArray(value)) {
+    return value.map(String).filter(Boolean).join('；') || '—';
+  }
+  if (typeof value === 'string') return value || '—';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function dimensionLabel(key: string) {
+  return DIMENSION_LABEL[key] ?? key;
+}
+
+function parseMaybeJson(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw;
+  const s = raw.trim();
+  if (!s.startsWith('{') && !s.startsWith('[')) return raw;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return raw;
+  }
+}
+
+/** 合并 structured 字段与 rawJson，便于展示 */
+const reportView = computed(() => {
+  const r = detailReport.value;
+  if (!r) return null;
+  const fromRaw = parseMaybeJson(r.rawJson) as Record<string, unknown> | null;
+  const base =
+    fromRaw && typeof fromRaw === 'object' && !Array.isArray(fromRaw)
+      ? fromRaw
+      : {};
+  return {
+    totalScore: r.totalScore ?? (base.totalScore as number | undefined),
+    dimensions: (r.dimensions ?? base.dimensions) as
+      | Record<string, unknown>
+      | undefined,
+    strengths: r.strengths ?? base.strengths,
+    weaknesses: r.weaknesses ?? base.weaknesses,
+    suggestions: r.suggestions ?? base.suggestions,
+    highlights: r.highlights ?? base.highlights,
+  };
+});
+
+const reportDimensions = computed(() => {
+  const dims = reportView.value?.dimensions;
+  if (!dims || typeof dims !== 'object') return [];
+  return Object.entries(dims).map(([key, value]) => ({
+    key,
+    label: dimensionLabel(key),
+    value: String(value ?? '—'),
+  }));
+});
+
+const reportHighlights = computed(() => {
+  const h = reportView.value?.highlights;
+  if (!Array.isArray(h)) return [];
+  return h
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const o = item as Record<string, unknown>;
+      return {
+        question: String(o.question ?? '—'),
+        answerSummary: String(o.answerSummary ?? o.answer ?? '—'),
+        comment: String(o.comment ?? '—'),
+      };
+    })
+    .filter(Boolean) as Array<{
+    question: string;
+    answerSummary: string;
+    comment: string;
+  }>;
+});
 
 async function loadJobs() {
   jobLoading.value = true;
@@ -139,17 +373,48 @@ async function loadApplications() {
   }
 }
 
+async function loadDepts() {
+  deptTree.value = await getDepartmentTree();
+}
+
+async function loadPositions(deptId?: number) {
+  if (!deptId) {
+    positions.value = [];
+    return;
+  }
+  positions.value = await getPositionsByDept(deptId);
+}
+
+async function onJobDeptChange(value: unknown) {
+  const deptId = typeof value === 'number' ? value : undefined;
+  jobForm.deptId = deptId;
+  jobForm.positionId = undefined;
+  await loadPositions(deptId);
+}
+
 function openCreateJob() {
   jobEditingId.value = null;
   jobForm.title = '';
   jobForm.jdText = '';
+  jobForm.deptId = undefined;
+  jobForm.positionId = undefined;
+  positions.value = [];
   jobModalOpen.value = true;
 }
 
-function openEditJob(row: JobPostVO) {
+
+function openJobDetail(row: JobPostVO) {
+  jobDetail.value = row;
+  jobDetailOpen.value = true;
+}
+
+async function openEditJob(row: JobPostVO) {
   jobEditingId.value = row.id;
   jobForm.title = row.title;
   jobForm.jdText = row.jdText || '';
+  jobForm.deptId = row.deptId;
+  jobForm.positionId = row.positionId;
+  await loadPositions(row.deptId);
   jobModalOpen.value = true;
 }
 
@@ -158,15 +423,21 @@ async function saveJob() {
     message.warning('请填写岗位标题');
     return;
   }
+  if (!jobForm.positionId) {
+    message.warning('请选择岗位（录用时自动入职用）');
+    return;
+  }
   if (jobEditingId.value) {
     await updateJob(jobEditingId.value, {
       jdText: jobForm.jdText,
+      positionId: jobForm.positionId,
       title: jobForm.title.trim(),
     });
     message.success('已更新岗位');
   } else {
     await createJob({
       jdText: jobForm.jdText,
+      positionId: jobForm.positionId,
       title: jobForm.title.trim(),
     });
     message.success('已创建岗位');
@@ -181,9 +452,30 @@ async function closeJob(row: JobPostVO) {
   await loadJobs();
 }
 
+function buildRecruitInviteUrl(token: string) {
+  const resolved = router.resolve({
+    path: '/hr/recruit-mine',
+    query: { invite: token },
+  });
+  if (/^https?:\/\//i.test(resolved.href)) {
+    return resolved.href;
+  }
+  const href = resolved.href.startsWith('/')
+    ? resolved.href
+    : `/${resolved.href}`;
+  return `${location.origin}${href}`;
+}
+
 async function genInvite(row: JobPostVO) {
   const invite = await createInvite(row.id);
-  const url = `${location.origin}${location.pathname}#/hr/recruit-mine?invite=${invite.token}`;
+  const token = String(
+    (invite as any)?.token ?? (invite as any)?.data?.token ?? '',
+  );
+  if (!token) {
+    message.error('邀请链接生成失败');
+    return;
+  }
+  const url = buildRecruitInviteUrl(token);
   try {
     await navigator.clipboard.writeText(url);
     message.success('邀请链接已复制');
@@ -222,20 +514,23 @@ async function startInterview(row: ApplicationVO) {
 }
 
 async function decide(row: ApplicationVO, decision: 'PASS' | 'REJECT') {
-  if (
-    ![
-      'IN_INTERVIEW',
-      'PASSED',
-      'PENDING_INTERVIEW',
-      'REJECTED',
-      'SCORED',
-    ].includes(row.status || '')
-  ) {
-    message.info('当前状态暂不可做录用决策');
+  if (!canDecide(row)) {
+    message.info('请先完成面试评分后再做录用决策');
     return;
   }
-  await decideApplication(row.id, decision);
-  message.success(decision === 'PASS' ? '已通过' : '已淘汰');
+  const res = await decideApplication(row.id, decision);
+  if (decision === 'PASS') {
+    const hire = (res as any)?.data ?? res;
+    if (hire?.empNo) {
+      message.success(
+        `已通过并自动入职：工号 ${hire.empNo}，账号 ${hire.username || row.candidateUsername || '-'}，${hire.deptName || ''} / ${hire.positionName || ''}，试用期至 ${hire.probationEnd || '-'}`,
+      );
+    } else {
+      message.success('已通过');
+    }
+  } else {
+    message.success('已淘汰');
+  }
   await loadApplications();
 }
 
@@ -250,14 +545,9 @@ function canStartInterview(row: ApplicationVO) {
   );
 }
 
+/** 仅「已评分」可录用/淘汰，避免重复入职与跳过面试 */
 function canDecide(row: ApplicationVO) {
-  return [
-    'IN_INTERVIEW',
-    'PASSED',
-    'PENDING_INTERVIEW',
-    'REJECTED',
-    'SCORED',
-  ].includes(row.status || '');
+  return row.status === 'SCORED';
 }
 
 async function allowReinterview(row: ApplicationVO) {
@@ -279,9 +569,21 @@ function revokeDetailPlayback() {
   detailPlaybackUrls.value = {};
 }
 
+function recordingMime(contentType?: string | null, filePath?: string | null) {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.startsWith('video/')) return ct.split(';')[0]!.trim();
+  if ((filePath || '').toLowerCase().endsWith('.webm') || ct.includes('webm')) {
+    return 'video/webm';
+  }
+  if ((filePath || '').toLowerCase().endsWith('.mp4') || ct.includes('mp4')) {
+    return 'video/mp4';
+  }
+  return 'video/webm';
+}
+
 async function loadDetailPlaybackBlobs(
   sessionId: number,
-  list: Array<{ id?: number }>,
+  list: Array<{ id?: number; contentType?: string; filePath?: string }>,
 ) {
   revokeDetailPlayback();
   const token = accessStore.accessToken;
@@ -293,6 +595,7 @@ async function loadDetailPlaybackBlobs(
   }
   const next: Record<number, string> = {};
   let fail = 0;
+  let lastErr = '';
   for (const r of list) {
     if (!r?.id) continue;
     const url = `${base}/interviews/${sessionId}/recording/${r.id}/file`;
@@ -302,16 +605,32 @@ async function loadDetailPlaybackBlobs(
       });
       if (!res.ok) {
         fail += 1;
+        lastErr = `HTTP ${res.status}`;
         continue;
       }
-      next[r.id] = URL.createObjectURL(await res.blob());
-    } catch {
+      const buf = await res.arrayBuffer();
+      const head = new TextDecoder().decode(buf.slice(0, 32)).trimStart();
+      if (head.startsWith('{') || head.startsWith('[')) {
+        fail += 1;
+        lastErr = '接口返回了错误信息而非录像';
+        continue;
+      }
+      const mime =
+        recordingMime(res.headers.get('content-type'), r.filePath) ||
+        recordingMime(r.contentType, r.filePath);
+      next[r.id] = URL.createObjectURL(new Blob([buf], { type: mime }));
+    } catch (e: any) {
       fail += 1;
+      lastErr = e?.message || '网络异常';
     }
   }
   detailPlaybackUrls.value = next;
   if (fail && Object.keys(next).length === 0) {
-    message.warning('录像加载失败，请确认已登录且有权限');
+    message.warning(
+      lastErr
+        ? `录像加载失败（${lastErr}）`
+        : '录像加载失败，请确认已登录且有权限',
+    );
   }
 }
 
@@ -332,7 +651,7 @@ async function openDetail(row: ApplicationVO) {
       listProctorEvents(row.interviewSessionId).catch(() => []),
       listRecordings(row.interviewSessionId).catch(() => []),
     ]);
-    detailReport.value = (report as any) || null;
+    detailReport.value = (report as InterviewReportVO) || null;
     const p = proctors as any;
     detailProctors.value = Array.isArray(p) ? p : p?.records || [];
     detailRecordings.value = Array.isArray(recordings) ? recordings : [];
@@ -354,7 +673,11 @@ function enterRoom(row: ApplicationVO) {
 }
 
 onMounted(async () => {
+  await loadDepts();
   await Promise.all([loadJobs(), loadApplications()]);
+  if (canManage.value) {
+    await loadCandidates();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -376,17 +699,25 @@ onBeforeUnmount(() => {
           :columns="jobColumns"
           :data-source="jobs"
           :loading="jobLoading"
-          :pagination="{
-            current: jobQuery.pageNum,
-            pageSize: jobQuery.pageSize,
-            total: jobTotal,
-            onChange: (p: number, ps: number) => {
-              jobQuery.pageNum = p;
-              jobQuery.pageSize = ps;
-              loadJobs();
-            },
-          }"
+          :pagination="
+            hrTablePagination(
+              {
+                current: jobQuery.pageNum,
+                pageSize: jobQuery.pageSize,
+                total: jobTotal,
+              },
+              {
+                onChange: (p: number, ps: number) => {
+                  jobQuery.pageNum = p;
+                  jobQuery.pageSize = ps;
+                  loadJobs();
+                },
+              },
+            )
+          "
+          :scroll="{ x: 1030 }"
           row-key="id"
+          table-layout="fixed"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'status'">
@@ -402,12 +733,20 @@ onBeforeUnmount(() => {
                 <Button
                   size="small"
                   type="link"
+                  @click="openJobDetail(record as JobPostVO)"
+                >
+                  详情
+                </Button>
+                <Button
+                  v-if="canManage"
+                  size="small"
+                  type="link"
                   @click="openEditJob(record as JobPostVO)"
                 >
                   编辑
                 </Button>
                 <Button
-                  v-if="record.status !== 'CLOSED'"
+                  v-if="canManage && record.status !== 'CLOSED'"
                   size="small"
                   type="link"
                   @click="closeJob(record as JobPostVO)"
@@ -415,6 +754,7 @@ onBeforeUnmount(() => {
                   关闭
                 </Button>
                 <Button
+                  v-if="canManage"
                   size="small"
                   type="link"
                   @click="genInvite(record as JobPostVO)"
@@ -459,16 +799,22 @@ onBeforeUnmount(() => {
           :columns="appColumns"
           :data-source="applications"
           :loading="appLoading"
-          :pagination="{
-            current: appQuery.pageNum,
-            pageSize: appQuery.pageSize,
-            total: appTotal,
-            onChange: (p: number, ps: number) => {
-              appQuery.pageNum = p;
-              appQuery.pageSize = ps;
-              loadApplications();
-            },
-          }"
+          :pagination="
+            hrTablePagination(
+              {
+                current: appQuery.pageNum,
+                pageSize: appQuery.pageSize,
+                total: appTotal,
+              },
+              {
+                onChange: (p: number, ps: number) => {
+                  appQuery.pageNum = p;
+                  appQuery.pageSize = ps;
+                  loadApplications();
+                },
+              },
+            )
+          "
           row-key="id"
         >
           <template #bodyCell="{ column, record }">
@@ -544,7 +890,138 @@ onBeforeUnmount(() => {
           </template>
         </Table>
       </Tabs.TabPane>
+
+      <Tabs.TabPane v-if="canManage" key="candidates" tab="求职者账户">
+        <div class="hr-toolbar">
+          <Input
+            v-model:value="candidateKeyword"
+            allow-clear
+            class="hr-w-sm"
+            placeholder="搜索用户名"
+            @press-enter="loadCandidates"
+          />
+          <Button type="primary" @click="loadCandidates">查询</Button>
+          <Button type="primary" @click="openCreateCandidate">新建求职者</Button>
+        </div>
+        <Table
+          :columns="candidateColumns"
+          :data-source="candidates"
+          :loading="candidateLoading"
+          :pagination="
+            hrTablePagination(candidatePag, {
+              onChange: (page: number, pageSize: number) => {
+                candidatePag.current = page;
+                candidatePag.pageSize = pageSize;
+              },
+            })
+          "
+          row-key="id"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'status'">
+              <Tag :color="record.status === 1 ? 'success' : 'default'">
+                {{ record.status === 1 ? '启用' : '禁用' }}
+              </Tag>
+            </template>
+            <template v-else-if="column.dataIndex === 'createdAt'">
+              {{ formatTime(record.createdAt) }}
+            </template>
+            <template v-else-if="column.dataIndex === 'lastLogin'">
+              {{ formatTime(record.lastLogin) }}
+            </template>
+            <template v-else-if="column.key === 'action'">
+              <Button size="small" type="link" @click="openResetPwd(record)">
+                重置密码
+              </Button>
+              <Button
+                size="small"
+                type="link"
+                @click="toggleCandidateStatus(record)"
+              >
+                {{ record.status === 1 ? '禁用' : '启用' }}
+              </Button>
+            </template>
+          </template>
+        </Table>
+      </Tabs.TabPane>
     </Tabs>
+
+    <Modal
+      v-model:open="candidateModalOpen"
+      ok-text="创建"
+      title="新建求职者账户"
+      @ok="saveCandidate"
+    >
+      <Form layout="vertical">
+        <Form.Item label="用户名" required>
+          <Input
+            v-model:value="candidateForm.username"
+            placeholder="至少 3 位"
+          />
+        </Form.Item>
+        <Form.Item label="初始密码" required>
+          <Input.Password
+            v-model:value="candidateForm.password"
+            placeholder="至少 6 位"
+          />
+        </Form.Item>
+      </Form>
+    </Modal>
+
+    <Modal
+      v-model:open="pwdModalOpen"
+      ok-text="重置"
+      :title="`重置密码 · ${pwdTarget?.username || ''}`"
+      @ok="saveResetPwd"
+    >
+      <Form layout="vertical">
+        <Form.Item label="新密码" required>
+          <Input.Password
+            v-model:value="pwdForm.password"
+            placeholder="至少 6 位"
+          />
+        </Form.Item>
+      </Form>
+    </Modal>
+
+
+    <Modal
+      v-model:open="jobDetailOpen"
+      :footer="null"
+      title="岗位详情"
+      width="640px"
+    >
+      <template v-if="jobDetail">
+        <p class="mb-2">
+          <span class="text-gray-500">招聘标题：</span>{{ jobDetail.title }}
+        </p>
+        <p class="mb-2">
+          <span class="text-gray-500">部门：</span>{{ jobDetail.deptName || '-' }}
+        </p>
+        <p class="mb-2">
+          <span class="text-gray-500">岗位：</span
+          >{{ jobDetail.positionName || '-' }}
+        </p>
+        <p class="mb-2">
+          <span class="text-gray-500">状态：</span>
+          <Tag :color="JOB_STATUS_COLOR[jobDetail.status] || 'default'">
+            {{ jobStatusLabel(jobDetail.status) }}
+          </Tag>
+        </p>
+        <p class="mb-2">
+          <span class="text-gray-500">创建时间：</span
+          >{{ formatTime(jobDetail.createdAt) }}
+        </p>
+        <div class="mt-4">
+          <div class="mb-2 text-gray-500">岗位描述 JD</div>
+          <div
+            class="max-h-80 overflow-auto whitespace-pre-wrap rounded border border-gray-100 bg-gray-50 p-3 text-sm"
+          >
+            {{ jobDetail.jdText || '暂无描述' }}
+          </div>
+        </div>
+      </template>
+    </Modal>
 
     <Modal
       v-model:open="jobModalOpen"
@@ -555,6 +1032,29 @@ onBeforeUnmount(() => {
       <Form layout="vertical">
         <Form.Item label="岗位标题" required>
           <Input v-model:value="jobForm.title" placeholder="例如：前端工程师" />
+        </Form.Item>
+        <Form.Item label="所属部门" required>
+          <Select
+            v-model:value="jobForm.deptId"
+            :options="deptOptions"
+            allow-clear
+            class="w-full"
+            option-filter-prop="label"
+            placeholder="选择部门"
+            show-search
+            @change="onJobDeptChange"
+          />
+        </Form.Item>
+        <Form.Item label="岗位" required>
+          <Select
+            v-model:value="jobForm.positionId"
+            :options="positionOptions"
+            allow-clear
+            class="w-full"
+            option-filter-prop="label"
+            placeholder="组织编制岗位，录用后员工归属该岗位/部门"
+            show-search
+          />
         </Form.Item>
         <Form.Item label="岗位描述 JD">
           <Textarea
@@ -570,40 +1070,124 @@ onBeforeUnmount(() => {
       v-model:open="detailOpen"
       :footer="null"
       :title="detailTitle"
-      width="720px"
+      width="780px"
     >
       <div v-if="detailLoading">加载中...</div>
       <template v-else>
-        <h4 class="mb-2">面试报告</h4>
-        <pre class="mb-4 whitespace-pre-wrap rounded bg-slate-50 p-3 text-sm">{{
-          detailReport ? JSON.stringify(detailReport, null, 2) : '暂无报告'
-        }}</pre>
-        <h4 class="mb-2">反作弊事件</h4>
-        <Table
-          :columns="[
-            { dataIndex: 'eventType', title: '类型', width: 140 },
-            { dataIndex: 'occurredAt', title: '时间', width: 180 },
-            { dataIndex: 'detail', title: '详情' },
-          ]"
-          :data-source="detailProctors"
-          :pagination="false"
-          class="mb-4"
-          row-key="id"
-          size="small"
-        />
-        <h4 class="mb-2">录像回放</h4>
-        <div v-if="!detailRecordings.length" class="text-slate-500">
-          暂无录像
-        </div>
-        <div v-else class="flex w-full flex-col gap-2">
-          <video
-            v-for="item in detailRecordings"
-            :key="item.id"
-            :src="detailPlaybackUrls[item.id] || ''"
-            class="w-full max-h-60 bg-slate-900"
-            controls
-          ></video>
-        </div>
+        <section class="mb-5">
+          <h4 class="mb-3 text-base font-semibold">面试报告</h4>
+          <div v-if="!reportView" class="text-slate-500">暂无报告</div>
+          <div v-else class="space-y-4">
+            <div class="flex flex-wrap items-end gap-6 rounded-lg bg-slate-50 px-4 py-3">
+              <div>
+                <div class="text-3xl font-semibold text-slate-900">
+                  {{ reportView.totalScore ?? '—' }}
+                </div>
+                <div class="text-xs text-slate-500">综合评分</div>
+              </div>
+              <div class="flex flex-wrap gap-4">
+                <div
+                  v-for="d in reportDimensions"
+                  :key="d.key"
+                  class="min-w-[88px]"
+                >
+                  <div class="text-xs text-slate-500">{{ d.label }}</div>
+                  <div class="text-lg font-medium text-slate-800">
+                    {{ d.value }}
+                  </div>
+                </div>
+                <div
+                  v-if="!reportDimensions.length"
+                  class="text-sm text-slate-400"
+                >
+                  暂无维度分
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div class="mb-1 text-sm font-medium text-slate-700">优势</div>
+              <p class="text-sm leading-6 text-slate-600">
+                {{ formatReportList(reportView.strengths) }}
+              </p>
+            </div>
+            <div>
+              <div class="mb-1 text-sm font-medium text-slate-700">不足</div>
+              <p class="text-sm leading-6 text-slate-600">
+                {{ formatReportList(reportView.weaknesses) }}
+              </p>
+            </div>
+            <div>
+              <div class="mb-1 text-sm font-medium text-slate-700">建议</div>
+              <p class="text-sm leading-6 text-slate-600">
+                {{ formatReportList(reportView.suggestions) }}
+              </p>
+            </div>
+
+            <div v-if="reportHighlights.length">
+              <div class="mb-2 text-sm font-medium text-slate-700">问答要点</div>
+              <div class="space-y-3">
+                <div
+                  v-for="(h, idx) in reportHighlights"
+                  :key="idx"
+                  class="rounded-lg border border-slate-100 px-3 py-2"
+                >
+                  <div class="text-sm font-medium text-slate-800">
+                    Q{{ idx + 1 }}. {{ h.question }}
+                  </div>
+                  <div class="mt-1 text-sm text-slate-600">
+                    作答：{{ h.answerSummary }}
+                  </div>
+                  <div class="mt-1 text-sm text-slate-500">
+                    点评：{{ h.comment }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="mb-5">
+          <h4 class="mb-3 text-base font-semibold">反作弊事件</h4>
+          <Table
+            :columns="proctorColumns"
+            :data-source="detailProctors"
+            :pagination="false"
+            :locale="{ emptyText: '暂无反作弊事件' }"
+            row-key="id"
+            size="small"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'eventType'">
+                {{ proctorLabel(record.eventType) }}
+              </template>
+              <template v-else-if="column.key === 'occurredAt'">
+                {{ formatTime(record.occurredAt || record.createdAt) }}
+              </template>
+              <template v-else-if="column.key === 'detail'">
+                {{ proctorDetail(record.detail) }}
+              </template>
+            </template>
+          </Table>
+        </section>
+
+        <section>
+          <h4 class="mb-3 text-base font-semibold">录像回放</h4>
+          <div v-if="!detailRecordings.length" class="text-slate-500">
+            暂无录像
+          </div>
+          <div v-else class="flex w-full flex-col gap-2">
+            <video
+              v-for="item in detailRecordings"
+              :key="item.id"
+              :src="detailPlaybackUrls[item.id] || ''"
+              class="max-h-60 w-full bg-slate-900"
+              controls
+              preload="metadata"
+              @loadedmetadata="ensureVideoDuration"
+            ></video>
+          </div>
+        </section>
       </template>
     </Modal>
   </Page>

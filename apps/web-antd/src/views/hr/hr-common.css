@@ -101,37 +101,52 @@
 .hr-filter-bar .ant-input,
 .hr-filter-bar .ant-input-number,
 .hr-filter-bar .ant-picker {
-  flex: 0 0 auto !important;
-}
-
-.hr-filter-bar.ant-form-inline .ant-form-item {
-  margin-inline-end: 0 !important;
-  margin-bottom: 0 !important;
-}
-
-.hr-filter-bar.ant-form-inline .ant-form-item-row {
-  flex-wrap: nowrap;
-  gap: 8px;
-  align-items: center;
-}
-
-.hr-filter-bar.ant-form-inline .ant-form-item-label {
-  height: auto !important;
-  padding: 0 !important;
-  line-height: 32px !important;
-}
-
-.hr-filter-bar.ant-form-inline .ant-form-item-label > label {
-  height: 32px;
-  line-height: 32px;
-}
-
-.hr-filter-bar.ant-form-inline .ant-form-item-control-input {
-  min-height: 32px;
-}
-
-.hr-filter-bar .ant-select-selector,
-.hr-filter-bar .ant-input,
-.hr-filter-bar .ant-picker {
   align-items: center !important;
+}
+
+/* table multi-select: no blue selected row bg */
+.ant-table-tbody > tr.ant-table-row-selected > td {
+  background: transparent !important;
+}
+
+.ant-table-tbody > tr.ant-table-row-selected:hover > td {
+  background: #fafafa !important;
+}
+
+/* DatePicker / calendar: 休 / 班 marks */
+.hr-day-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  line-height: 1.1;
+}
+.hr-day-mark {
+  margin-top: 1px;
+  font-size: 10px;
+  line-height: 1;
+  transform: scale(0.92);
+}
+.hr-day-mark.is-rest {
+  color: #cf1322;
+}
+.hr-day-mark.is-work {
+  color: #1677ff;
+}
+.ant-picker-cell .hr-day-cell {
+  min-height: 24px;
+}
+.hr-cal-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+.hr-cal-day .hr-day-mark {
+  font-size: 10px;
 }

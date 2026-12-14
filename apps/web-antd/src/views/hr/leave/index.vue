@@ -37,8 +37,20 @@ import {
   rejectLeaveRequest,
   updateLeaveType,
 } from '#/api/hr';
-import { COMMON_STATUS, LEAVE_REQUEST_STATUS_MAP } from '#/views/hr/constants';
+import {
+  COMMON_STATUS,
+  LEAVE_REQUEST_STATUS_MAP,
+  mapLabel,
+  LEAVE_REQUEST_STATUS_COLOR,
+  COMMON_STATUS_COLOR,
+  statusTagColor,
+} from '#/views/hr/constants';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import { useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
+
+import '#/views/hr/hr-common.css';
 
 const userStore = useUserStore();
 const { canFeat } = useHrAccess();
@@ -52,6 +64,15 @@ const canViewTeamBalances = computed(() =>
 );
 
 const canInitBalances = computed(() => canFeat('feat.leave.balance.manage'));
+
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
+const {
+  checkedCount: typeCheckedCount,
+  checkedKeys: typeCheckedKeys,
+  clearChecked: clearTypeChecked,
+  rowSelection: typeRowSelection,
+} = useHrTableSelection();
 
 const activeTab = ref('requests');
 const loadingRequests = ref(false);
@@ -85,6 +106,20 @@ const requestForm = reactive({
 
 const typeOptions = ref<{ label: string; value: number }[]>([]);
 
+/** 按起止时间间隔计算，24 小时为 1 天，结果按 0.5 天取整。 */
+function calcLeaveDays(start?: dayjs.Dayjs, end?: dayjs.Dayjs) {
+  if (!start || !end || !end.isAfter(start)) {
+    return undefined;
+  }
+  const hours = end.diff(start, 'minute') / 60;
+  const rounded = Math.round((hours / 24) * 2) / 2;
+  return Math.max(0.5, rounded);
+}
+
+const computedLeaveDays = computed(() =>
+  calcLeaveDays(requestForm.startTime, requestForm.endTime),
+);
+
 const selectedBalanceHint = computed(() => {
   if (!requestForm.leaveTypeId) return '';
   const bal = myBalances.value.find(
@@ -111,6 +146,12 @@ const requestColumns = [
   { dataIndex: 'endTime', key: 'endTime', title: '结束时间', width: 170 },
   { dataIndex: 'days', key: 'days', title: '天数', width: 70 },
   { dataIndex: 'status', key: 'status', title: '状态', width: 90 },
+  {
+    dataIndex: 'currentAssigneeHint',
+    key: 'currentAssigneeHint',
+    title: '当前审批',
+    width: 160,
+  },
   { dataIndex: 'reason', key: 'reason', title: '原因', ellipsis: true },
   { key: 'action', title: '操作', width: 220 },
 ];
@@ -268,8 +309,12 @@ async function submitRequest() {
     message.warning('请填写完整申请信息');
     return;
   }
+  if (!computedLeaveDays.value) {
+    message.warning('结束时间必须晚于开始时间');
+    return;
+  }
   await createLeaveRequest({
-    days: requestForm.days,
+    days: computedLeaveDays.value,
     endTime: requestForm.endTime.format('YYYY-MM-DDTHH:mm:ss'),
     leaveTypeId: requestForm.leaveTypeId,
     reason: requestForm.reason,
@@ -298,6 +343,63 @@ async function handleCancel(record: LeaveRequestVO) {
   await Promise.all([loadRequests(), loadBalances()]);
 }
 
+function actionableCheckedIds() {
+  const ids = toCheckedIds(checkedKeys.value);
+  const allowed = new Set(
+    requests.value.filter((r) => r.actionableByMe).map((r) => r.id),
+  );
+  return ids.filter((id) => allowed.has(id));
+}
+
+function batchApprove() {
+  const ids = actionableCheckedIds();
+  if (ids.length === 0) {
+    message.warning('所选单据均未轮到你审批（请看「当前审批」列）');
+    return;
+  }
+  confirmBatchAction({
+    title: '批量通过请假',
+    content: `确认通过选中的 ${ids.length} 条可审批请假？未轮到的单据已自动跳过。`,
+    ids,
+    run: (id) => approveLeaveRequest(id),
+    onDone: async () => {
+      clearChecked();
+      await Promise.all([loadRequests(), loadBalances()]);
+    },
+  });
+}
+
+function batchReject() {
+  const ids = actionableCheckedIds();
+  if (ids.length === 0) {
+    message.warning('所选单据均未轮到你审批（请看「当前审批」列）');
+    return;
+  }
+  confirmBatchAction({
+    title: '批量拒绝请假',
+    content: `确认拒绝选中的 ${ids.length} 条可审批请假？未轮到的单据已自动跳过。`,
+    ids,
+    run: (id) => rejectLeaveRequest(id),
+    onDone: async () => {
+      clearChecked();
+      await Promise.all([loadRequests(), loadBalances()]);
+    },
+  });
+}
+
+function batchDeleteTypes() {
+  confirmBatchAction({
+    title: '批量删除假期类型',
+    content: `确认禁用选中的 ${typeCheckedCount.value} 个假期类型？`,
+    ids: toCheckedIds(typeCheckedKeys.value),
+    run: (id) => deleteLeaveType(id),
+    onDone: async () => {
+      clearTypeChecked();
+      await loadTypes();
+    },
+  });
+}
+
 watch(balanceYear, () => {
   void loadBalances();
 });
@@ -311,14 +413,35 @@ onMounted(async () => {
   <Page description="假期类型、余额台账与请假申请审批" title="请假管理">
     <Tabs v-model:active-key="activeTab">
       <Tabs.TabPane key="requests" tab="请假申请">
-        <div class="mb-4">
+        <div class="mb-4 flex flex-wrap items-center gap-3">
           <Button type="primary" @click="openRequestCreate">提交申请</Button>
+          <Button
+            v-if="canApprove"
+            type="primary"
+            :disabled="checkedCount === 0"
+            @click="batchApprove"
+          >
+            批量通过
+          </Button>
+          <Button
+            v-if="canApprove"
+            danger
+            :disabled="checkedCount === 0"
+            @click="batchReject"
+          >
+            批量拒绝
+          </Button>
+          <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+          <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+            取消选择
+          </Button>
         </div>
         <Table
           :columns="requestColumns"
           :data-source="requests"
           :loading="loadingRequests"
-          :pagination="requestPagination"
+          :pagination="hrTablePagination(requestPagination)"
+          :row-selection="rowSelection"
           :scroll="{ x: 1100 }"
           row-key="id"
           @change="
@@ -331,11 +454,11 @@ onMounted(async () => {
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'status'">
-              <Tag>{{ LEAVE_REQUEST_STATUS_MAP[record.status] }}</Tag>
+              <Tag :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)">{{ mapLabel(LEAVE_REQUEST_STATUS_MAP, record.status) }}</Tag>
             </template>
             <template v-else-if="column.key === 'action'">
               <Space v-if="record.status === 0">
-                <template v-if="canApprove">
+                <template v-if="canApprove && record.actionableByMe">
                   <Button
                     size="small"
                     type="link"
@@ -352,7 +475,14 @@ onMounted(async () => {
                     拒绝
                   </Button>
                 </template>
+                <span
+                  v-else-if="canApprove && record.currentAssigneeHint"
+                  class="text-xs text-gray-400"
+                >
+                  {{ record.currentAssigneeHint }}
+                </span>
                 <Button
+                  v-if="record.cancellableByMe"
                   size="small"
                   type="link"
                   @click="handleCancel(record as any)"
@@ -389,21 +519,48 @@ onMounted(async () => {
             :columns="balanceColumns"
             :data-source="teamBalances"
             :loading="loadingBalances"
-            :pagination="false"
+            :pagination="
+              hrTablePagination(
+                {
+                  current: 1,
+                  pageSize: 10,
+                  total: teamBalances.length,
+                },
+                { showSizeChanger: true },
+              )
+            "
             row-key="id"
           />
         </template>
       </Tabs.TabPane>
 
       <Tabs.TabPane v-if="canManageTypes" key="types" tab="假期类型">
-        <div class="mb-4">
+        <div class="mb-4 flex flex-wrap items-center gap-3">
           <Button type="primary" @click="openTypeCreate">新增类型</Button>
+          <Button
+            danger
+            :disabled="typeCheckedCount === 0"
+            @click="batchDeleteTypes"
+          >
+            批量删除
+          </Button>
+          <Tag v-if="typeCheckedCount > 0" color="blue">
+            已勾选 {{ typeCheckedCount }}
+          </Tag>
+          <Button
+            v-if="typeCheckedCount > 0"
+            size="small"
+            @click="clearTypeChecked"
+          >
+            取消选择
+          </Button>
         </div>
         <Table
           :columns="typeColumns"
           :data-source="types"
           :loading="loadingTypes"
           :pagination="false"
+          :row-selection="typeRowSelection"
           row-key="id"
         >
           <template #bodyCell="{ column, record }">
@@ -411,8 +568,8 @@ onMounted(async () => {
               {{ record.maxDays ?? '不限' }}
             </template>
             <template v-else-if="column.key === 'status'">
-              <Tag :color="record.status === 1 ? 'green' : 'red'">
-                {{ COMMON_STATUS[record.status] }}
+              <Tag :color="statusTagColor(COMMON_STATUS_COLOR, record.status)">
+                {{ mapLabel(COMMON_STATUS, record.status) }}
               </Tag>
             </template>
             <template v-else-if="column.key === 'action'">
@@ -507,11 +664,15 @@ onMounted(async () => {
         </Form.Item>
         <Form.Item label="请假天数" required>
           <InputNumber
-            v-model:value="requestForm.days"
+            class="w-full"
+            disabled
             :min="0.5"
             :step="0.5"
-            class="w-full"
+            :value="computedLeaveDays"
           />
+          <div class="mt-1 text-xs text-gray-500">
+            根据开始和结束时间自动计算，满 24 小时计 1 天，按半天取整。
+          </div>
         </Form.Item>
         <Form.Item label="请假原因" required>
           <Input.TextArea v-model:value="requestForm.reason" :rows="3" />

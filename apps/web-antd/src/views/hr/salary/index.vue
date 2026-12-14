@@ -7,6 +7,7 @@ import type { AttendanceDeductRuleVO } from '#/api/hr/salary';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
 import {
   Alert,
@@ -24,26 +25,48 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import {
+  approveSalaryRecalculate,
   createSalary,
   deleteSalary,
   fetchAllEmployees,
+  generateSalaryBatch,
   getDeductRules,
+  getRewardSwitch,
   getSalaryList,
+  getStatutoryRules,
   paySalary,
   previewSalary,
+  rejectSalaryRecalculate,
+  requestSalaryRecalculate,
+  setRewardSwitch,
   updateDeductRule,
-  updateSalary,
+  updateStatutoryRate,
 } from '#/api/hr';
-import { SALARY_STATUS_MAP } from '#/views/hr/constants';
-import { useHrAccess } from '#/views/hr/roles';
-import { onTablePageChange } from '#/views/hr/table-utils';
+import {
+  SALARY_STATUS_MAP,
+  SALARY_STATUS_COLOR,
+  statusTagColor,
+} from '#/views/hr/constants';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
+import { HR_ROLE, hasAnyRole, useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination, onTablePageChange } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
+import '#/views/hr/hr-common.css';
+
+const userStore = useUserStore();
 const { canFeat } = useHrAccess();
 const canManageSalary = computed(() => canFeat('feat.salary.manage'));
+const canPayrollManager = computed(() =>
+  hasAnyRole(userStore.userInfo?.roles, [HR_ROLE.SUPER_ADMIN, HR_ROLE.HR_ADMIN]),
+);
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 const loading = ref(false);
 const list = ref<SalaryVO[]>([]);
@@ -57,6 +80,15 @@ const pagination = reactive({ current: 1, pageSize: 10, total: 0 });
 const activeTab = ref('list');
 const deductRules = ref<AttendanceDeductRuleVO[]>([]);
 const loadingRules = ref(false);
+const adjustOpen = ref(false);
+const adjustMode = ref<'reject' | 'request'>('request');
+const adjustReason = ref('');
+const adjustTarget = ref<null | SalaryVO>(null);
+const rewardMonth = ref(dayjs());
+const rewardEnabled = ref(true);
+const statutoryRules = ref<
+  { enabled: number; id: number; rate: number; ruleCode: string; ruleName: string }[]
+>([]);
 
 const showPayReminder = computed(() => {
   if (!canManageSalary.value) return false;
@@ -107,6 +139,7 @@ const columns = [
   { dataIndex: 'bonus', key: 'bonus', title: '最终奖金', width: 100 },
   { dataIndex: 'deduction', key: 'deduction', title: '扣款', width: 90 },
   { dataIndex: 'actualSalary', key: 'actualSalary', title: '实发', width: 110 },
+  { dataIndex: 'versionNo', key: 'versionNo', title: '版本', width: 70 },
   { dataIndex: 'status', key: 'status', title: '状态', width: 90 },
   { dataIndex: 'payDate', key: 'payDate', title: '发放日', width: 110 },
   { key: 'action', title: '操作', width: 200 },
@@ -160,21 +193,35 @@ function openCreate() {
   modalOpen.value = true;
 }
 
-function openEdit(record: SalaryVO) {
-  editing.value = record;
-  previewTip.value = '';
-  deductDetail.value = '';
-  Object.assign(formState, {
-    baseSalary: record.baseSalary,
-    bonus: record.bonus ?? 0,
-    deduction: record.deduction ?? 0,
-    employeeId: record.employeeId,
-    positionId: record.positionId,
-    remark: record.remark ?? '',
-    salaryMonth: dayjs(record.salaryMonth, 'YYYY-MM'),
-    taskBonus: record.taskBonus ?? 0,
-  });
-  modalOpen.value = true;
+function openAdjust(record: SalaryVO, mode: 'reject' | 'request') {
+  adjustTarget.value = record;
+  adjustMode.value = mode;
+  adjustReason.value = '';
+  adjustOpen.value = true;
+}
+
+async function submitAdjust() {
+  if (!adjustTarget.value) return;
+  if (!adjustReason.value.trim()) {
+    message.warning('请填写原因');
+    return;
+  }
+  const reason = adjustReason.value.trim();
+  if (adjustMode.value === 'request') {
+    await requestSalaryRecalculate(adjustTarget.value.id, reason);
+    message.success('已提交重算申请');
+  } else {
+    await rejectSalaryRecalculate(adjustTarget.value.id, reason);
+    message.success('已驳回重算');
+  }
+  adjustOpen.value = false;
+  await loadData();
+}
+
+async function approveAdjust(record: SalaryVO) {
+  await approveSalaryRecalculate(record.id);
+  message.success('已重算并保留旧版本');
+  await loadData();
 }
 
 async function applyPreview() {
@@ -195,7 +242,7 @@ async function applyPreview() {
     formState.deduction = Number(preview.deduction ?? 0);
     formState.positionId = preview.positionId;
     previewTip.value = preview.tip || '';
-    deductDetail.value = preview.deductDetail || '';
+    deductDetail.value = preview.traceDetail || preview.deductDetail || '';
     if (preview.tip) {
       message.warning(preview.tip);
     }
@@ -219,17 +266,9 @@ async function handleSubmit() {
     return;
   }
   if (editing.value) {
-    await updateSalary(editing.value.id, {
-      baseSalary: formState.baseSalary,
-      bonus: formState.bonus,
-      deduction: formState.deduction,
-      employeeId: formState.employeeId,
-      remark: formState.remark || undefined,
-      salaryMonth: formState.salaryMonth.format('YYYY-MM'),
-    });
-    message.success('更新成功');
-  } else {
-    await createSalary({
+    return;
+  }
+  await createSalary({
       baseSalary: formState.baseSalary,
       bonus: formState.bonus,
       deduction: formState.deduction,
@@ -241,8 +280,7 @@ async function handleSubmit() {
       seniorityYears: formState.seniorityYears,
       taskBonus: formState.taskBonus,
     });
-    message.success('创建成功');
-  }
+  message.success('已按规则生成并锁定');
   modalOpen.value = false;
   await loadData();
 }
@@ -257,6 +295,51 @@ async function handleDelete(record: SalaryVO) {
   await deleteSalary(record.id);
   message.success('删除成功');
   await loadData();
+}
+
+function batchPay() {
+  confirmBatchAction({
+    title: '批量发放薪资',
+    content: `确认发放选中的 ${checkedCount.value} 条薪资？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => paySalary(id),
+    onDone: async () => {
+      clearChecked();
+      await loadData();
+    },
+  });
+}
+
+async function batchGenerateMonth() {
+  const month = dayjs().subtract(1, 'month').format('YYYY-MM');
+  Modal.confirm({
+    title: '按月批量生成薪资',
+    content: `将为全部在职员工生成 ${month} 薪资（已有记录自动跳过），是否继续？`,
+    onOk: async () => {
+      const result = await generateSalaryBatch({ salaryMonth: month });
+      const ok = result?.success ?? 0;
+      const fail = result?.failed ?? 0;
+      if (fail > 0) {
+        message.warning(`成功 ${ok}，跳过/失败 ${fail}`);
+      } else {
+        message.success(`成功生成 ${ok} 条`);
+      }
+      await loadData();
+    },
+  });
+}
+
+function batchDelete() {
+  confirmBatchAction({
+    title: '批量删除薪资',
+    content: `确认删除选中的 ${checkedCount.value} 条薪资？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => deleteSalary(id),
+    onDone: async () => {
+      clearChecked();
+      await loadData();
+    },
+  });
 }
 
 const ruleColumns = [
@@ -277,6 +360,10 @@ async function loadDeductRules() {
 }
 
 async function saveRule(record: AttendanceDeductRuleVO) {
+  if (!canPayrollManager.value) {
+    message.warning('仅人事经理可修改规则');
+    return;
+  }
   await updateDeductRule(record.id, {
     enabled: record.enabled,
     remark: record.remark,
@@ -287,14 +374,42 @@ async function saveRule(record: AttendanceDeductRuleVO) {
   await loadDeductRules();
 }
 
+async function loadRewardSwitch() {
+  const data = await getRewardSwitch(rewardMonth.value.format('YYYY-MM'));
+  rewardEnabled.value = Number(data?.enabled ?? 1) === 1;
+}
+
+async function onRewardChange(checked: boolean | number | string) {
+  const enabled = checked === true || checked === 1 || checked === '1';
+  await setRewardSwitch(rewardMonth.value.format('YYYY-MM'), enabled);
+  rewardEnabled.value = enabled;
+  message.success(enabled ? '本月奖惩已启用' : '本月奖惩已关闭');
+}
+
+async function loadStatutory() {
+  statutoryRules.value = await getStatutoryRules();
+}
+
+async function saveStatutory(record: { rate: number; ruleCode: string }) {
+  await updateStatutoryRate(record.ruleCode, Number(record.rate));
+  message.success('扣款参数已保存');
+  await loadStatutory();
+}
+
 onMounted(async () => {
-  await Promise.all([loadEmployees(), loadData(), loadDeductRules()]);
+  await Promise.all([
+    loadEmployees(),
+    loadData(),
+    loadDeductRules(),
+    loadRewardSwitch(),
+    loadStatutory(),
+  ]);
 });
 </script>
 
 <template>
   <Page
-    description="员工月薪生成与发放（底薪、任务奖金与考勤扣款由系统带出）"
+    description="按岗位标准和已确认评分核算，结果锁定；改金额需申请重算"
     title="薪资管理"
   >
     <Alert
@@ -306,34 +421,82 @@ onMounted(async () => {
     />
     <Tabs v-model:active-key="activeTab">
       <Tabs.TabPane key="list" tab="薪资列表">
-        <div v-if="canManageSalary" class="mb-4">
-          <Button type="primary" @click="openCreate">生成/新增薪资</Button>
+        <div class="mb-4 flex flex-wrap items-center gap-3">
+          <Button v-if="canManageSalary" type="primary" @click="openCreate">
+            生成/新增薪资
+          </Button>
+          <Button v-if="canManageSalary" @click="batchGenerateMonth">
+            按月批量生成
+          </Button>
+          <Button
+            v-if="canManageSalary"
+            type="primary"
+            :disabled="checkedCount === 0"
+            @click="batchPay"
+          >
+            批量发放
+          </Button>
+          <Button
+            v-if="canPayrollManager"
+            danger
+            :disabled="checkedCount === 0"
+            @click="batchDelete"
+          >
+            批量删除
+          </Button>
+          <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+          <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+            取消选择
+          </Button>
         </div>
 
         <Table
           :columns="columns"
           :data-source="list"
           :loading="loading"
-          :pagination="pagination"
+          :pagination="hrTablePagination(pagination)"
+          :row-selection="rowSelection"
           :scroll="{ x: 1400 }"
           row-key="id"
           @change="handleTableChange"
         >
           <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'status'">
-              <Tag :color="record.status === 1 ? 'green' : 'orange'">
+            <template v-if="column.key === 'versionNo'">
+              <Tooltip :title="record.traceDetail || '暂无追溯'">
+                v{{ record.versionNo || 1 }}
+              </Tooltip>
+            </template>
+            <template v-else-if="column.key === 'status'">
+              <Tag :color="statusTagColor(SALARY_STATUS_COLOR, record.status)">
                 {{ SALARY_STATUS_MAP[record.status] }}
               </Tag>
+              <Tag v-if="record.adjustPending === 1" color="orange">待重算</Tag>
             </template>
             <template v-else-if="column.key === 'action'">
               <Space v-if="canManageSalary">
                 <Button
-                  v-if="record.status === 0"
+                  v-if="record.adjustPending !== 1"
                   size="small"
                   type="link"
-                  @click="openEdit(record as any)"
+                  @click="openAdjust(record as any, 'request')"
                 >
-                  编辑
+                  申请重算
+                </Button>
+                <Popconfirm
+                  v-if="canPayrollManager && record.adjustPending === 1"
+                  title="按当前规则重算并保留旧版本？"
+                  @confirm="approveAdjust(record as any)"
+                >
+                  <Button size="small" type="link">同意重算</Button>
+                </Popconfirm>
+                <Button
+                  v-if="canPayrollManager && record.adjustPending === 1"
+                  danger
+                  size="small"
+                  type="link"
+                  @click="openAdjust(record as any, 'reject')"
+                >
+                  驳回
                 </Button>
                 <Popconfirm
                   v-if="record.status === 0"
@@ -343,7 +506,7 @@ onMounted(async () => {
                   <Button size="small" type="link">发放</Button>
                 </Popconfirm>
                 <Popconfirm
-                  v-if="record.status === 0"
+                  v-if="canPayrollManager && record.status === 0"
                   title="确定删除？"
                   @confirm="handleDelete(record as any)"
                 >
@@ -355,18 +518,37 @@ onMounted(async () => {
         </Table>
       </Tabs.TabPane>
 
-      <Tabs.TabPane v-if="canManageSalary" key="rules" tab="扣款规则">
+      <Tabs.TabPane v-if="canManageSalary" key="rules" tab="规则与参数">
+        <div class="mb-4 flex flex-wrap items-center gap-3">
+          <span>奖惩月份</span>
+          <DatePicker
+            v-model:value="rewardMonth"
+            picker="month"
+            :disabled="!canPayrollManager"
+            @change="loadRewardSwitch"
+          />
+          <span>本月奖惩</span>
+          <Switch
+            :checked="rewardEnabled"
+            :disabled="!canPayrollManager"
+            @change="onRewardChange"
+          />
+          <span class="text-xs text-gray-400">关闭后任务奖金和大厅扣款按 0 计，考勤扣款和比例扣款仍计算</span>
+        </div>
+        <h4 class="mb-2 font-medium">考勤扣款规则</h4>
         <Table
           :columns="ruleColumns"
           :data-source="deductRules"
           :loading="loadingRules"
           :pagination="false"
           row-key="id"
+          class="mb-6"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'unitAmount'">
               <InputNumber
                 v-model:value="record.unitAmount"
+                :disabled="!canPayrollManager"
                 :min="0"
                 :precision="2"
                 class="w-full"
@@ -375,13 +557,55 @@ onMounted(async () => {
             <template v-else-if="column.key === 'enabled'">
               <Switch
                 :checked="record.enabled === 1"
+                :disabled="!canPayrollManager"
                 @change="
                   (checked) => (record.enabled = checked === true ? 1 : 0)
                 "
               />
             </template>
             <template v-else-if="column.key === 'action'">
-              <Button size="small" type="link" @click="saveRule(record as any)">
+              <Button
+                v-if="canPayrollManager"
+                size="small"
+                type="link"
+                @click="saveRule(record as any)"
+              >
+                保存
+              </Button>
+            </template>
+          </template>
+        </Table>
+        <h4 class="mb-2 font-medium">社保、公积金、个税比例</h4>
+        <Table
+          :columns="[
+            { dataIndex: 'ruleName', title: '名称' },
+            { dataIndex: 'ruleCode', title: '编码', width: 140 },
+            { dataIndex: 'rate', key: 'rate', title: '比例', width: 160 },
+            { key: 'action', title: '操作', width: 100 },
+          ]"
+          :data-source="statutoryRules"
+          :pagination="false"
+          row-key="id"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'rate'">
+              <InputNumber
+                v-model:value="record.rate"
+                :disabled="!canPayrollManager"
+                :max="1"
+                :min="0"
+                :precision="4"
+                :step="0.01"
+                class="w-full"
+              />
+            </template>
+            <template v-else-if="column.key === 'action'">
+              <Button
+                v-if="canPayrollManager"
+                size="small"
+                type="link"
+                @click="saveStatutory(record as any)"
+              >
                 保存
               </Button>
             </template>
@@ -393,7 +617,7 @@ onMounted(async () => {
     <Modal
       v-model:open="modalOpen"
       :confirm-loading="previewLoading"
-      :title="editing ? '编辑薪资' : '生成/新增薪资'"
+      title="按规则生成薪资"
       width="560px"
       @ok="handleSubmit"
     >
@@ -430,15 +654,16 @@ onMounted(async () => {
             picker="month"
           />
         </Form.Item>
-        <Form.Item label="底薪" required>
+        <Form.Item label="底薪（岗位标准）">
           <InputNumber
             v-model:value="formState.baseSalary"
+            disabled
             :min="0"
             :precision="2"
             class="w-full"
           />
         </Form.Item>
-        <Form.Item label="任务奖金（汇总）">
+        <Form.Item label="任务奖金（已确认评分）">
           <InputNumber
             v-model:value="formState.taskBonus"
             disabled
@@ -447,17 +672,19 @@ onMounted(async () => {
             class="w-full"
           />
         </Form.Item>
-        <Form.Item label="最终奖金（可手调）">
+        <Form.Item label="最终奖金">
           <InputNumber
             v-model:value="formState.bonus"
+            disabled
             :min="0"
             :precision="2"
             class="w-full"
           />
         </Form.Item>
-        <Form.Item label="扣款（可手调）">
+        <Form.Item label="扣款">
           <InputNumber
             v-model:value="formState.deduction"
+            disabled
             :min="0"
             :precision="2"
             class="w-full"
@@ -468,6 +695,18 @@ onMounted(async () => {
         </Form.Item>
         <Form.Item label="备注">
           <Input v-model:value="formState.remark" />
+        </Form.Item>
+      </Form>
+    </Modal>
+
+    <Modal
+      v-model:open="adjustOpen"
+      :title="adjustMode === 'request' ? '申请重算' : '驳回重算'"
+      @ok="submitAdjust"
+    >
+      <Form layout="vertical" class="mt-4">
+        <Form.Item label="原因" required>
+          <Input.TextArea v-model:value="adjustReason" :rows="3" />
         </Form.Item>
       </Form>
     </Modal>

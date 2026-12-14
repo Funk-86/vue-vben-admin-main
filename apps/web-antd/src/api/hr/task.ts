@@ -45,6 +45,8 @@ export interface TaskAssigneeVO {
   scoredBy?: number;
   scoredByName?: string;
   status?: number;
+  progressConfirmed?: number;
+  confirmComment?: string;
 }
 
 export interface TaskLogVO {
@@ -166,8 +168,30 @@ export async function rejectTask(id: number, reason: string) {
   return requestClient.post(`/tasks/${id}/reject`, { reason });
 }
 
-export async function closeTask(id: number) {
-  return requestClient.post(`/tasks/${id}/close`);
+export async function closeTask(id: number, comment: string) {
+  return requestClient.post(`/tasks/${id}/close`, { comment });
+}
+
+export async function confirmTaskProgress(
+  taskId: number,
+  employeeId: number,
+  comment: string,
+) {
+  return requestClient.post(
+    `/tasks/${taskId}/assignees/${employeeId}/confirm-progress`,
+    { comment },
+  );
+}
+
+export async function rejectTaskProgress(
+  taskId: number,
+  employeeId: number,
+  comment: string,
+) {
+  return requestClient.post(
+    `/tasks/${taskId}/assignees/${employeeId}/reject-progress`,
+    { comment },
+  );
 }
 
 export async function urgeTask(id: number) {
@@ -179,8 +203,10 @@ export async function scoreTaskAssignee(
   taskId: number,
   employeeId: number,
   grade: number,
+  comment: string,
 ) {
   return requestClient.post(`/tasks/${taskId}/assignees/${employeeId}/score`, {
+    comment,
     grade,
   });
 }

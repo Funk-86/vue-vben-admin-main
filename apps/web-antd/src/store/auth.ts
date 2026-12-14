@@ -17,6 +17,7 @@ import {
   saveUserInfoCache,
 } from '#/api';
 import { $t } from '#/locales';
+import { resolveHomePath } from '#/views/hr/roles';
 
 /** 模块级标记：避免 $reset 清掉状态后，退出竞态请求仍触发二次登出/报错 */
 const loggingOut = ref(false);
@@ -50,7 +51,7 @@ export const useAuthStore = defineStore('auth', () => {
         userInfo = {
           avatar: loginResult.avatar ?? '',
           desc: loginResult.roles?.join(', ') ?? '',
-          homePath: '/workspace',
+          homePath: resolveHomePath(loginResult.roles),
           realName: loginResult.realName || loginResult.username,
           roles: loginResult.roles ?? [],
           token: loginResult.token,

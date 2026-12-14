@@ -18,8 +18,12 @@ export interface SalaryPreviewVO {
   salaryMonth: string;
   seniorityPay?: number;
   seniorityYears?: number;
+  socialInsurance?: number;
+  housingFund?: number;
+  incomeTax?: number;
   taskBonus: number;
   tip?: string;
+  traceDetail?: string;
 }
 
 export interface AttendanceDeductRuleVO {
@@ -92,16 +96,30 @@ export async function previewSalary(data: {
   return requestClient.post<SalaryPreviewVO>('/salary/preview', data);
 }
 
+export async function generateSalaryBatch(data: {
+  employeeIds?: number[];
+  salaryMonth: string;
+}) {
+  return requestClient.post<{
+    errors: string[];
+    failed: number;
+    success: number;
+  }>('/salary/generate-batch', data);
+}
+
 export async function createSalary(data: {
   baseSalary: number;
   bonus?: number;
   deduction?: number;
   employeeId: number;
+  housingFund?: number;
+  incomeTax?: number;
   positionId?: number;
   remark?: string;
   salaryMonth: string;
   seniorityPay?: number;
   seniorityYears?: number;
+  socialInsurance?: number;
   taskBonus?: number;
 }) {
   return requestClient.post('/salary', data);
@@ -133,6 +151,38 @@ export async function paySalary(id: number, payDate?: string) {
 
 export async function deleteSalary(id: number) {
   return requestClient.delete(`/salary/${id}`);
+}
+
+export async function requestSalaryRecalculate(id: number, reason: string) {
+  return requestClient.post(`/salary/${id}/adjust`, { reason });
+}
+
+export async function approveSalaryRecalculate(id: number) {
+  return requestClient.post(`/salary/${id}/adjust/approve`);
+}
+
+export async function rejectSalaryRecalculate(id: number, reason: string) {
+  return requestClient.post(`/salary/${id}/adjust/reject`, { reason });
+}
+
+export async function getRewardSwitch(salaryMonth: string) {
+  return requestClient.get<{ enabled: number }>('/salary/reward-switch', {
+    params: { salaryMonth },
+  });
+}
+
+export async function setRewardSwitch(salaryMonth: string, enabled: boolean) {
+  return requestClient.put('/salary/reward-switch', { enabled, salaryMonth });
+}
+
+export async function getStatutoryRules() {
+  return requestClient.get<
+    { enabled: number; id: number; rate: number; ruleCode: string; ruleName: string }[]
+  >('/salary/statutory-rules');
+}
+
+export async function updateStatutoryRate(code: string, rate: number) {
+  return requestClient.put(`/salary/statutory-rules/${code}`, { rate });
 }
 
 export async function getSalaryBaseDictList() {

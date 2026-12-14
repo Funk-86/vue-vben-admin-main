@@ -34,7 +34,7 @@ catalogs:
       specifier: ^10.4.0
       version: 10.5.0
     '@iconify/json':
-      specifier: ^2.2.487
+      specifier: ^2.2.488
       version: 2.2.488
     '@iconify/tailwind4':
       specifier: ^1.2.3
@@ -652,6 +652,9 @@ importers:
 
   apps/web-antd:
     dependencies:
+      '@iconify/json':
+        specifier: 'catalog:'
+        version: 2.2.488
       '@tensorflow/tfjs-backend-webgl':
         specifier: ^4.22.0
         version: 4.22.0(@tensorflow/tfjs-core@4.22.0)

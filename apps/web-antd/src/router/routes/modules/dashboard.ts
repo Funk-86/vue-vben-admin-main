@@ -1,6 +1,6 @@
 import type { RouteRecordRaw } from 'vue-router';
 
-import { ROLE_ALL } from '#/views/hr/roles';
+import { ROLE_WORKSPACE } from '#/views/hr/roles';
 
 const routes: RouteRecordRaw[] = [
   {
@@ -18,7 +18,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('#/views/dashboard/workspace/index.vue'),
         meta: {
           affixTab: true,
-          authority: ROLE_ALL,
+          authority: ROLE_WORKSPACE,
           icon: 'carbon:workspace',
           title: '工作台首页',
         },

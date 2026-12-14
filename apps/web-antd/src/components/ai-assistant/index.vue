@@ -1,11 +1,10 @@
 <script lang="ts" setup>
-import { nextTick, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import {
   Button,
   Drawer,
-  FloatButton,
   Input,
   Progress,
   Spin,
@@ -20,18 +19,139 @@ interface UiMessage {
   tasks?: AiTaskCard[];
 }
 
+const BTN_SIZE = 56;
+const EDGE_PAD = 8;
+const DRAG_THRESHOLD = 6;
+const STORAGE_KEY = 'hr-ai-fab-pos';
+
 const router = useRouter();
 const open = ref(false);
 const loading = ref(false);
 const input = ref('');
 const listRef = ref<HTMLElement | null>(null);
+const ready = ref(false);
 const messages = ref<UiMessage[]>([
   {
     content:
-      '你好，我是智汇人事助手。可以问请假、考勤、任务流程，或让我帮你写任务说明。',
+      '你好，我是人和云枢人事助手。可以问请假、考勤、任务流程，或让我帮你写任务说明。',
     role: 'assistant',
   },
 ]);
+
+const left = ref(0);
+const top = ref(0);
+const dragging = ref(false);
+
+let dragMoved = false;
+let startX = 0;
+let startY = 0;
+let originLeft = 0;
+let originTop = 0;
+let activePointerId: null | number = null;
+
+const fabStyle = computed(() => ({
+  position: 'fixed' as const,
+  left: `${left.value}px`,
+  top: `${top.value}px`,
+  width: `${BTN_SIZE}px`,
+  height: `${BTN_SIZE}px`,
+  zIndex: 4000,
+  cursor: dragging.value ? 'grabbing' : 'grab',
+  touchAction: 'none' as const,
+  userSelect: 'none' as const,
+}));
+
+function clampPos(x: number, y: number) {
+  const maxX = Math.max(EDGE_PAD, window.innerWidth - BTN_SIZE - EDGE_PAD);
+  const maxY = Math.max(EDGE_PAD, window.innerHeight - BTN_SIZE - EDGE_PAD);
+  return {
+    x: Math.min(Math.max(EDGE_PAD, x), maxX),
+    y: Math.min(Math.max(EDGE_PAD, y), maxY),
+  };
+}
+
+function defaultPos() {
+  return clampPos(
+    window.innerWidth - BTN_SIZE - 24,
+    window.innerHeight - BTN_SIZE - 48,
+  );
+}
+
+function loadPos() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { left?: number; top?: number };
+      if (typeof parsed.left === 'number' && typeof parsed.top === 'number') {
+        const p = clampPos(parsed.left, parsed.top);
+        left.value = p.x;
+        top.value = p.y;
+        return;
+      }
+    }
+  } catch {
+    // 忽略
+  }
+  const p = defaultPos();
+  left.value = p.x;
+  top.value = p.y;
+}
+
+function savePos() {
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify({ left: left.value, top: top.value }),
+  );
+}
+
+function onResize() {
+  const p = clampPos(left.value, top.value);
+  left.value = p.x;
+  top.value = p.y;
+}
+
+function onPointerDown(e: PointerEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  dragging.value = true;
+  dragMoved = false;
+  activePointerId = e.pointerId;
+  startX = e.clientX;
+  startY = e.clientY;
+  originLeft = left.value;
+  originTop = top.value;
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+}
+
+function onPointerMove(e: PointerEvent) {
+  if (!dragging.value || activePointerId !== e.pointerId) return;
+  const dx = e.clientX - startX;
+  const dy = e.clientY - startY;
+  if (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) {
+    dragMoved = true;
+  }
+  const p = clampPos(originLeft + dx, originTop + dy);
+  left.value = p.x;
+  top.value = p.y;
+}
+
+function onPointerUp(e: PointerEvent) {
+  if (activePointerId !== e.pointerId) return;
+  dragging.value = false;
+  activePointerId = null;
+  (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+  if (dragMoved) {
+    savePos();
+  }
+}
+
+function onFabClick() {
+  if (dragMoved) {
+    dragMoved = false;
+    return;
+  }
+  open.value = true;
+}
 
 async function scrollBottom() {
   await nextTick();
@@ -85,26 +205,108 @@ function clearChat() {
   ];
 }
 
+function escapeHtml(source: string) {
+  return source
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function renderInline(source: string) {
+  return source
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/__(.+?)__/g, '<strong>$1</strong>');
+}
+
+/** 只渲染标题、列表、加粗和行内代码，先转义 HTML。 */
+function renderMarkdown(source: string) {
+  const lines = escapeHtml(source).split(/\r?\n/);
+  const html: string[] = [];
+  let list: 'ol' | 'ul' | null = null;
+  const closeList = () => {
+    if (list) {
+      html.push(list === 'ul' ? '</ul>' : '</ol>');
+      list = null;
+    }
+  };
+  for (const line of lines) {
+    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+    if (heading) {
+      closeList();
+      const level = heading[1].length;
+      html.push(`<h${level}>${renderInline(heading[2])}</h${level}>`);
+      continue;
+    }
+    const unordered = /^[-*]\s+(.+)$/.exec(line);
+    if (unordered) {
+      if (list !== 'ul') {
+        closeList();
+        html.push('<ul>');
+        list = 'ul';
+      }
+      html.push(`<li>${renderInline(unordered[1])}</li>`);
+      continue;
+    }
+    const ordered = /^\d+\.\s+(.+)$/.exec(line);
+    if (ordered) {
+      if (list !== 'ol') {
+        closeList();
+        html.push('<ol>');
+        list = 'ol';
+      }
+      html.push(`<li>${renderInline(ordered[1])}</li>`);
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+    closeList();
+    html.push(`<p>${renderInline(line)}</p>`);
+  }
+  closeList();
+  return html.join('');
+}
+
 function openTaskDetail(taskId: number) {
   open.value = false;
   router.push({ path: '/hr/task', query: { taskId: String(taskId) } });
 }
+
+onMounted(() => {
+  // 清掉可能把按钮拖出可视区的旧坐标后，再按视口落位
+  loadPos();
+  ready.value = true;
+  window.addEventListener('resize', onResize);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize);
+});
 </script>
 
 <template>
-  <FloatButton
-    type="primary"
-    tooltip="AI 助手"
-    @click="open = true"
-  >
-    <template #icon>
-      <span class="text-sm font-semibold">AI</span>
-    </template>
-  </FloatButton>
+  <Teleport to="body">
+    <button
+      v-if="ready"
+      type="button"
+      class="hr-ai-fab"
+      title="AI 助手（可拖动）"
+      :style="fabStyle"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+      @click="onFabClick"
+    >
+      AI
+    </button>
+  </Teleport>
 
   <Drawer
     v-model:open="open"
-    title="智汇人事 · AI 助手"
+    title="人和云枢 · AI 助手"
     placement="right"
     :width="400"
     :destroy-on-close="false"
@@ -129,10 +331,12 @@ function openTaskDetail(taskId: number) {
               :class="
                 item.role === 'user'
                   ? 'bg-blue-500 text-white'
-                  : 'bg-white text-gray-800 shadow-sm'
+                  : 'ai-md bg-white text-gray-800 shadow-sm'
               "
             >
-              {{ item.content }}
+              <span v-if="item.role === 'user'">{{ item.content }}</span>
+              <!-- eslint-disable-next-line vue/no-v-html -->
+              <div v-else v-html="renderMarkdown(item.content)"></div>
             </div>
 
             <div
@@ -199,8 +403,80 @@ function openTaskDetail(taskId: number) {
         发送
       </Button>
       <p class="text-xs text-gray-400">
-        经后端转发，本地 Ollama / 上线可改云端配置，浏览器不直连模型。
+        经后端转发至 DeepSeek，浏览器不直连模型。
       </p>
     </div>
   </Drawer>
 </template>
+
+<style scoped>
+.hr-ai-fab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: #1677ff;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  outline: none;
+}
+
+.hr-ai-fab:hover {
+  background: #4096ff;
+}
+
+.hr-ai-fab:active {
+  background: #0958d9;
+}
+
+.ai-md :deep(h1),
+.ai-md :deep(h2),
+.ai-md :deep(h3) {
+  margin: 8px 0 4px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.ai-md :deep(h1) {
+  font-size: 16px;
+}
+
+.ai-md :deep(h2) {
+  font-size: 15px;
+}
+
+.ai-md :deep(h3) {
+  font-size: 14px;
+}
+
+.ai-md :deep(p) {
+  margin: 4px 0;
+}
+
+.ai-md :deep(ul),
+.ai-md :deep(ol) {
+  margin: 4px 0;
+  padding-left: 1.2em;
+}
+
+.ai-md :deep(li) {
+  margin: 2px 0;
+}
+
+.ai-md :deep(strong) {
+  font-weight: 650;
+}
+
+.ai-md :deep(code) {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #f3f4f6;
+  font-size: 12px;
+}
+</style>

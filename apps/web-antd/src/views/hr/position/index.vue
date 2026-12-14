@@ -25,22 +25,30 @@ import {
   getPositionsByDept,
   updatePosition,
 } from '#/api/hr';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import {
   COMMON_STATUS,
   flattenDepartmentOptions,
   POSITION_LEVEL_MAP,
+  COMMON_STATUS_COLOR,
+  statusTagColor,
 } from '#/views/hr/constants';
 import { useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
 
 const { canFeat } = useHrAccess();
 const canManageOrg = computed(() => canFeat('feat.org.manage'));
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 const loading = ref(false);
 const deptId = ref<number>();
 const deptTree = ref<DepartmentVO[]>([]);
 const list = ref<PositionVO[]>([]);
+const pagination = reactive({ current: 1, pageSize: 10, total: 0 });
 const modalOpen = ref(false);
 const editing = ref<null | PositionVO>(null);
 
@@ -73,11 +81,15 @@ async function loadDepts() {
 async function loadData() {
   if (!deptId.value) {
     list.value = [];
+    pagination.total = 0;
+    pagination.current = 1;
     return;
   }
   loading.value = true;
   try {
     list.value = await getPositionsByDept(deptId.value);
+    pagination.total = list.value.length;
+    pagination.current = 1;
   } finally {
     loading.value = false;
   }
@@ -128,7 +140,7 @@ async function handleSubmit() {
     modalOpen.value = false;
     await loadData();
   } catch {
-    // handled
+    // 已由拦截器处理
   }
 }
 
@@ -136,6 +148,19 @@ async function handleDelete(record: PositionVO) {
   await deletePosition(record.id);
   message.success('删除成功');
   await loadData();
+}
+
+function batchDelete() {
+  confirmBatchAction({
+    title: '批量删除岗位',
+    content: `确认删除选中的 ${checkedCount.value} 个岗位？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => deletePosition(id),
+    onDone: async () => {
+      clearChecked();
+      await loadData();
+    },
+  });
 }
 
 watch(deptId, loadData);
@@ -171,13 +196,33 @@ onMounted(async () => {
       >
         新增岗位
       </Button>
+      <Button
+        v-if="canManageOrg"
+        danger
+        :disabled="checkedCount === 0"
+        @click="batchDelete"
+      >
+        批量删除
+      </Button>
+      <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+      <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+        取消选择
+      </Button>
     </div>
 
     <Table
       :columns="columns"
       :data-source="list"
       :loading="loading"
-      :pagination="{ pageSize: 10 }"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (page: number, pageSize: number) => {
+            pagination.current = page;
+            pagination.pageSize = pageSize;
+          },
+        })
+      "
+      :row-selection="rowSelection"
       row-key="id"
     >
       <template #bodyCell="{ column, record }">
@@ -185,7 +230,7 @@ onMounted(async () => {
           {{ POSITION_LEVEL_MAP[record.level] ?? record.level }}
         </template>
         <template v-else-if="column.key === 'status'">
-          <Tag :color="record.status === 1 ? 'green' : 'red'">
+          <Tag :color="statusTagColor(COMMON_STATUS_COLOR, record.status)">
             {{ COMMON_STATUS[record.status] ?? record.status }}
           </Tag>
         </template>

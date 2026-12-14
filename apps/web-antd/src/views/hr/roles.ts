@@ -108,6 +108,65 @@ export const ROLE_NAME_MAP: Record<string, string> = {
   [HR_ROLE.CANDIDATE]: '求职者',
 };
 
+/**
+ * 登录后首页：求职者 → 我的求职；纯面试官 → 招聘工作台；其余 → 工作台
+ */
+export function resolveHomePath(roles: string[] | undefined): string {
+  if (!roles?.length) {
+    return '/workspace';
+  }
+  if (roles.includes(HR_ROLE.CANDIDATE)) {
+    const hasInternal = roles.some((r) =>
+      (
+        [
+          HR_ROLE.SUPER_ADMIN,
+          HR_ROLE.HR_ADMIN,
+          HR_ROLE.HR_SSC,
+          HR_ROLE.HR_COMP,
+          HR_ROLE.HR_ER,
+          HR_ROLE.DEPT_MANAGER,
+          HR_ROLE.EMPLOYEE,
+          HR_ROLE.INTERVIEWER,
+        ] as string[]
+      ).includes(r),
+    );
+    if (!hasInternal) {
+      return '/hr/recruit-mine';
+    }
+  }
+  if (
+    roles.includes(HR_ROLE.INTERVIEWER) &&
+    !roles.some((r) =>
+      (
+        [
+          HR_ROLE.SUPER_ADMIN,
+          HR_ROLE.HR_ADMIN,
+          HR_ROLE.HR_SSC,
+          HR_ROLE.HR_COMP,
+          HR_ROLE.HR_ER,
+          HR_ROLE.DEPT_MANAGER,
+          HR_ROLE.EMPLOYEE,
+        ] as string[]
+      ).includes(r),
+    )
+  ) {
+    return '/hr/recruit';
+  }
+  return '/workspace';
+}
+
+/** 工作台可见角色（不含求职者） */
+export const ROLE_WORKSPACE: HrRoleCode[] = [
+  HR_ROLE.SUPER_ADMIN,
+  HR_ROLE.HR_ADMIN,
+  HR_ROLE.HR_SSC,
+  HR_ROLE.HR_COMP,
+  HR_ROLE.HR_ER,
+  HR_ROLE.DEPT_MANAGER,
+  HR_ROLE.EMPLOYEE,
+  HR_ROLE.INTERVIEWER,
+];
+
 /** 无 page/feat 字典时的角色回退（与 V27 拆分大致对齐） */
 const FEAT_ROLE_FALLBACK: Record<string, HrRoleCode[]> = {
   'feat.attendance.approve': [
@@ -137,8 +196,17 @@ const FEAT_ROLE_FALLBACK: Record<string, HrRoleCode[]> = {
   'feat.stats.view': ROLE_HR_COMP,
   'feat.task.create': ROLE_MANAGER_UP,
   'feat.task.execute': ROLE_ALL,
-  'feat.task.hall.claim': [HR_ROLE.EMPLOYEE],
+  'feat.task.hall.claim': [
+    HR_ROLE.EMPLOYEE,
+    HR_ROLE.DEPT_MANAGER,
+    HR_ROLE.HR_SSC,
+    HR_ROLE.HR_COMP,
+    HR_ROLE.HR_ER,
+    HR_ROLE.HR_ADMIN,
+    HR_ROLE.SUPER_ADMIN,
+  ],
   'feat.task.hall.publish': [
+    HR_ROLE.SUPER_ADMIN,
     HR_ROLE.HR_ADMIN,
     HR_ROLE.HR_SSC,
     HR_ROLE.DEPT_MANAGER,
@@ -181,11 +249,15 @@ export function useHrAccess() {
   const userRoles = computed(() => userStore.userInfo?.roles ?? []);
 
   function canFeat(required: string | string[]) {
-    if (accessCodes.value.length > 0) {
-      return hasAccessCode(accessCodes.value, required);
-    }
     const codes = Array.isArray(required) ? required : [required];
     return codes.some((code) => {
+      // 有权限码则优先命中；缺码时用角色回退，避免「进得了页却空操作列」
+      if (
+        accessCodes.value.length > 0 &&
+        hasAccessCode(accessCodes.value, code)
+      ) {
+        return true;
+      }
       const fallback = FEAT_ROLE_FALLBACK[code];
       return fallback ? hasAnyRole(userRoles.value, fallback) : false;
     });

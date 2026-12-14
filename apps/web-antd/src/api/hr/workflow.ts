@@ -17,6 +17,36 @@ export interface WfTodoVO {
   remark?: string;
 }
 
+export interface WfFlowNodeVO {
+  taskId: number;
+  nodeSeq: number;
+  nodeCode: string;
+  nodeLabel: string;
+  status: number;
+  statusLabel: string;
+  assigneeHint?: string;
+  actionEmpName?: string;
+  remark?: string;
+  actedAt?: string;
+  createdAt?: string;
+  /** 完成 / 处理中 / 等待 / 异常 */
+  stepStatus: string;
+}
+
+export interface WfFlowDetailVO {
+  bizType: string;
+  bizId: number;
+  title: string;
+  applicantName?: string;
+  applicantEmpId?: number;
+  createdAt?: string;
+  summary?: string;
+  reason?: string;
+  currentNodeSeq?: number | null;
+  actionableByMe?: boolean;
+  nodes: WfFlowNodeVO[];
+}
+
 export function getWorkflowTodos(params: {
   bizType?: string;
   pageNum?: number;
@@ -24,6 +54,10 @@ export function getWorkflowTodos(params: {
   scope?: string;
 }) {
   return requestClient.get<PageResult<WfTodoVO>>('/workflow/todos', { params });
+}
+
+export function getWorkflowFlow(bizType: string, bizId: number) {
+  return requestClient.get<WfFlowDetailVO>(`/workflow/${bizType}/${bizId}/flow`);
 }
 
 export function workflowAction(

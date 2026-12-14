@@ -49,7 +49,9 @@ export async function markAllNotificationsRead() {
 
 /** 申请 SSE 一次性连接 ticket（需 Authorization Bearer） */
 export async function createStreamTicket() {
-  return requestClient.post<StreamTicketVO>('/notifications/stream-ticket');
+  return requestClient.post<StreamTicketVO>('/notifications/stream-ticket', null, {
+    headers: { Accept: 'application/json' },
+  });
 }
 
 /** EventSource 使用短时 ticket，不再在 URL 中传递 JWT */

@@ -14,6 +14,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
 import { useWindowSize } from '@vueuse/core';
 import {
@@ -43,6 +44,7 @@ import {
   acceptTask,
   aiTaskDraft,
   closeTask,
+  confirmTaskProgress,
   createTask,
   deleteTaskAttachment,
   fetchAllEmployees,
@@ -53,6 +55,7 @@ import {
   getTasks,
   reclaimHallTask,
   rejectTask,
+  rejectTaskProgress,
   runOverdueAutoClose,
   runTaskOverdueRemind,
   scoreTaskAssignee,
@@ -64,11 +67,21 @@ import {
   TASK_ASSIGNEE_STATUS_MAP,
   TASK_PRIORITY_MAP,
   TASK_STATUS_MAP,
+  TASK_STATUS_COLOR,
+  TASK_ASSIGNEE_STATUS_COLOR,
+  TASK_PRIORITY_COLOR,
+  statusTagColor,
 } from '#/views/hr/constants';
-import { useHrAccess } from '#/views/hr/roles';
+import { toCheckedIds } from '#/views/hr/batch-action';
+import { HR_ROLE, hasAnyRole, useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
+
+import '#/views/hr/hr-common.css';
 
 const route = useRoute();
 const router = useRouter();
+const userStore = useUserStore();
 const { canFeat } = useHrAccess();
 const canCreate = computed(() => canFeat('feat.task.create'));
 const canOverdueRemind = computed(() => canFeat('feat.org.manage'));
@@ -76,10 +89,15 @@ const canOverdueRemind = computed(() => canFeat('feat.org.manage'));
 const canManageAttachments = computed(
   () => canCreate.value || canOverdueRemind.value,
 );
-/** 创建人/经理/HR 可对已完成执行人评分 */
-const canScoreAssignee = computed(
-  () => canCreate.value || canOverdueRemind.value,
+/** 部门经理确认进度并评分 */
+const canScoreAssignee = computed(() =>
+  hasAnyRole(userStore.userInfo?.roles, [
+    HR_ROLE.DEPT_MANAGER,
+    HR_ROLE.SUPER_ADMIN,
+  ]),
 );
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 const scope = ref<'created' | 'mine'>('mine');
 const viewMode = ref<'board' | 'list'>('list');
@@ -158,6 +176,10 @@ const rejectReason = ref('');
 const scoreOpen = ref(false);
 const scoreTarget = ref<null | TaskAssigneeVO>(null);
 const scoreGrade = ref<number>(1);
+const scoreComment = ref('');
+const cancelOpen = ref(false);
+const cancelReason = ref('');
+const cancelIds = ref<number[]>([]);
 const scoreBonusOptions = ref<TaskScoreBonusDictVO[]>([]);
 const scoreSubmitting = ref(false);
 
@@ -320,7 +342,7 @@ async function onRunOverdueAutoClose() {
   remindLoading.value = true;
   try {
     const result = await runOverdueAutoClose();
-    message.success(`长期逾期自动关闭已执行，关闭 ${result?.closed ?? 0} 条`);
+    message.success(`已标记超时 ${result?.closed ?? 0} 条，未改状态和评分`);
     await refreshView();
   } finally {
     remindLoading.value = false;
@@ -422,7 +444,7 @@ async function generateTaskDraft() {
     }
     message.success('已生成任务草稿，可继续编辑');
   } catch {
-    // handled by interceptor
+    // 由拦截器统一处理
   } finally {
     aiDraftLoading.value = false;
   }
@@ -444,20 +466,59 @@ async function openScore(record: TaskAssigneeVO) {
   if (!detail.value?.id) return;
   scoreTarget.value = record;
   scoreGrade.value = record.scoreGrade ?? 1;
+  scoreComment.value = '';
   if (scoreBonusOptions.value.length === 0) {
     scoreBonusOptions.value = await getScoreBonusDictList();
   }
   scoreOpen.value = true;
 }
 
+const progressActionOpen = ref(false);
+const progressActionKind = ref<'confirm' | 'reject'>('confirm');
+const progressActionComment = ref('');
+const progressEmployeeId = ref<number>();
+
+function openProgressAction(
+  kind: 'confirm' | 'reject',
+  record: TaskAssigneeVO,
+) {
+  progressActionKind.value = kind;
+  progressEmployeeId.value = record.employeeId;
+  progressActionComment.value = '';
+  progressActionOpen.value = true;
+}
+
+async function submitProgressAction() {
+  if (!detail.value?.id || !progressEmployeeId.value) return;
+  if (!progressActionComment.value.trim()) {
+    message.warning('请填写意见');
+    return;
+  }
+  const comment = progressActionComment.value.trim();
+  if (progressActionKind.value === 'confirm') {
+    await confirmTaskProgress(detail.value.id, progressEmployeeId.value, comment);
+    message.success('已确认完成');
+  } else {
+    await rejectTaskProgress(detail.value.id, progressEmployeeId.value, comment);
+    message.success('已驳回进度');
+  }
+  progressActionOpen.value = false;
+  detail.value = await getTaskDetail(detail.value.id);
+}
+
 async function submitScore() {
   if (!detail.value?.id || !scoreTarget.value) return;
+  if (!scoreComment.value.trim()) {
+    message.warning('请填写评分意见');
+    return;
+  }
   scoreSubmitting.value = true;
   try {
     await scoreTaskAssignee(
       detail.value.id,
       scoreTarget.value.employeeId,
       scoreGrade.value,
+      scoreComment.value.trim(),
     );
     message.success('评分成功');
     scoreOpen.value = false;
@@ -563,7 +624,9 @@ async function submitProgress() {
     progress: progressForm.progress,
     feedback: progressForm.feedback || undefined,
   });
-  message.success(progressForm.progress >= 100 ? '已完成' : '进度已更新');
+  message.success(
+    progressForm.progress >= 100 ? '已提交，待部门经理确认' : '进度已更新',
+  );
   progressOpen.value = false;
   await refreshView();
 }
@@ -586,19 +649,32 @@ async function submitReject() {
   await refreshView();
 }
 
-async function onClose(id: number) {
-  Modal.confirm({
-    title: '未完成关闭',
-    content:
-      '确认按未完成关闭？未完成执行人将被关闭；大厅任务将按发布时的逾期策略处理（仅标记 / 奖金清零 / 扣款）。',
-    okText: '确认关闭',
-    okType: 'danger',
-    async onOk() {
-      await closeTask(id);
-      message.success('已按未完成关闭');
-      await refreshView();
-    },
-  });
+function openCancel(ids: number[]) {
+  cancelIds.value = ids;
+  cancelReason.value = '';
+  cancelOpen.value = true;
+}
+
+async function submitCancel() {
+  if (!cancelReason.value.trim()) {
+    message.warning('请填写取消原因');
+    return;
+  }
+  for (const id of cancelIds.value) {
+    await closeTask(id, cancelReason.value.trim());
+  }
+  message.success('已取消');
+  cancelOpen.value = false;
+  clearChecked();
+  await refreshView();
+}
+
+function onClose(id: number) {
+  openCancel([id]);
+}
+
+function batchClose() {
+  openCancel(toCheckedIds(checkedKeys.value));
 }
 
 async function onReclaimToHall(id: number) {
@@ -672,7 +748,7 @@ watch(
 <template>
   <Page
     auto-content-height
-    description="催办升级 → 收回/改派 → 未完成关闭；逾期满14天自动关单"
+    description="员工提交进度，部门经理确认后再评分；取消需填写原因；超时只标记"
     title="任务管理"
   >
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -705,10 +781,22 @@ watch(
           :loading="remindLoading"
           @click="onRunOverdueAutoClose"
         >
-          长期逾期关单补跑
+          超时标记补跑
         </Button>
         <Button v-if="canCreate" type="primary" @click="() => openCreate()">
           新建任务
+        </Button>
+        <Button
+          v-if="canCreate"
+          danger
+          :disabled="checkedCount === 0"
+          @click="batchClose"
+        >
+          批量取消
+        </Button>
+        <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+        <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+          取消选择
         </Button>
       </Space>
     </div>
@@ -780,17 +868,16 @@ watch(
       :columns="columns"
       :data-source="records"
       :loading="loading"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        showSizeChanger: true,
-        onChange: (page: number, pageSize: number) => {
-          pagination.current = page;
-          pagination.pageSize = pageSize;
-          loadList();
-        },
-      }"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (page: number, pageSize: number) => {
+            pagination.current = page;
+            pagination.pageSize = pageSize;
+            loadList();
+          },
+        })
+      "
+      :row-selection="rowSelection"
       :scroll="tableScroll"
       class="w-full"
       row-key="id"
@@ -799,17 +886,25 @@ watch(
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'priority'">
-          {{ TASK_PRIORITY_MAP[record.priority ?? 2] ?? '-' }}
+          <Tag :color="statusTagColor(TASK_PRIORITY_COLOR, record.priority ?? 2)">
+            {{ TASK_PRIORITY_MAP[record.priority ?? 2] ?? '-' }}
+          </Tag>
         </template>
         <template v-else-if="column.key === 'status'">
-          <Tag>{{ TASK_STATUS_MAP[record.status ?? 0] ?? '-' }}</Tag>
+          <Tag :color="statusTagColor(TASK_STATUS_COLOR, record.status ?? 0)">{{ TASK_STATUS_MAP[record.status ?? 0] ?? '-' }}</Tag>
         </template>
         <template v-else-if="column.key === 'myStatus'">
-          {{
-            record.myStatus === null || record.myStatus === undefined
-              ? '-'
-              : (TASK_ASSIGNEE_STATUS_MAP[record.myStatus] ?? '-')
-          }}
+          <template
+            v-if="record.myStatus === null || record.myStatus === undefined"
+          >
+            -
+          </template>
+          <Tag
+            v-else
+            :color="statusTagColor(TASK_ASSIGNEE_STATUS_COLOR, record.myStatus)"
+          >
+            {{ TASK_ASSIGNEE_STATUS_MAP[record.myStatus] ?? '-' }}
+          </Tag>
         </template>
         <template v-else-if="column.key === 'progress'">
           <Progress
@@ -903,7 +998,7 @@ watch(
               type="link"
               @click="onClose(record.id)"
             >
-              未完成关闭
+              取消
             </Button>
           </Space>
         </template>
@@ -1072,7 +1167,27 @@ watch(
           </div>
           <div v-else class="mt-2 text-xs text-gray-400">暂无附件</div>
         </Form.Item>
-        <div class="text-gray-500 text-sm">进度填到 100 将自动完成任务</div>
+        <div class="text-gray-500 text-sm">进度填到 100 后提交，待部门经理确认</div>
+      </Form>
+    </Modal>
+
+    <Modal v-model:open="cancelOpen" title="取消任务" @ok="submitCancel">
+      <Form layout="vertical" class="mt-4">
+        <Form.Item label="取消原因" required>
+          <Input.TextArea v-model:value="cancelReason" :rows="3" />
+        </Form.Item>
+      </Form>
+    </Modal>
+
+    <Modal
+      v-model:open="progressActionOpen"
+      :title="progressActionKind === 'confirm' ? '确认完成' : '驳回进度'"
+      @ok="submitProgressAction"
+    >
+      <Form layout="vertical" class="mt-4">
+        <Form.Item label="意见" required>
+          <Input.TextArea v-model:value="progressActionComment" :rows="3" />
+        </Form.Item>
       </Form>
     </Modal>
 
@@ -1099,8 +1214,11 @@ watch(
             placeholder="选择优/良/中/合格/差"
           />
         </Form.Item>
+        <Form.Item label="评分意见" required>
+          <Input.TextArea v-model:value="scoreComment" :rows="3" />
+        </Form.Item>
         <p class="text-xs text-gray-400">
-          奖金金额按「评分奖金字典」自动写入，可改评覆盖
+          仅已确认完成的任务可评分，奖金按字典写入
         </p>
       </Form>
     </Modal>
@@ -1117,7 +1235,7 @@ watch(
           {{ detail.content || '无说明' }}
         </p>
         <p class="mb-2">
-          状态：{{ TASK_STATUS_MAP[detail.status ?? 0] }}
+          状态：<Tag :color="statusTagColor(TASK_STATUS_COLOR, detail.status ?? 0)">{{ TASK_STATUS_MAP[detail.status ?? 0] }}</Tag>
           <Tag v-if="detail.overdue" color="red" class="ml-2">逾期</Tag>
         </p>
         <p class="mb-2">整体进度：{{ detail.progress ?? 0 }}%</p>
@@ -1158,7 +1276,9 @@ watch(
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.dataIndex === 'status'">
-                {{ TASK_STATUS_MAP[record.status ?? 0] }}
+                <Tag :color="statusTagColor(TASK_STATUS_COLOR, record.status ?? 0)">
+                  {{ TASK_STATUS_MAP[record.status ?? 0] }}
+                </Tag>
               </template>
               <template v-else-if="column.dataIndex === 'progress'">
                 {{ record.progress ?? 0 }}%
@@ -1179,7 +1299,7 @@ watch(
             { title: '状态', dataIndex: 'status', width: 70 },
             { title: '进度', dataIndex: 'progress', width: 60 },
             { title: '评分', dataIndex: 'score', width: 120 },
-            { title: '操作', key: 'action', width: 70 },
+            { title: '操作', key: 'action', width: 160 },
           ]"
           :data-source="detail.assignees || []"
           :pagination="false"
@@ -1189,7 +1309,9 @@ watch(
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'status'">
-              {{ TASK_ASSIGNEE_STATUS_MAP[record.status ?? 0] }}
+              <Tag :color="statusTagColor(TASK_ASSIGNEE_STATUS_COLOR, record.status ?? 0)">
+                {{ TASK_ASSIGNEE_STATUS_MAP[record.status ?? 0] }}
+              </Tag>
             </template>
             <template v-else-if="column.dataIndex === 'progress'">
               {{ record.progress ?? 0 }}%
@@ -1204,14 +1326,41 @@ watch(
               <span v-else class="text-gray-400">未评</span>
             </template>
             <template v-else-if="column.key === 'action'">
-              <Button
-                v-if="canScoreAssignee && record.status === 2"
-                size="small"
-                type="link"
-                @click="openScore(record as any)"
-              >
-                {{ record.scoreGrade ? '改评' : '评分' }}
-              </Button>
+              <Space v-if="canScoreAssignee">
+                <Button
+                  v-if="
+                    (record.progress ?? 0) >= 100 &&
+                    record.status === 1 &&
+                    record.progressConfirmed !== 1
+                  "
+                  size="small"
+                  type="link"
+                  @click="openProgressAction('confirm', record as any)"
+                >
+                  确认
+                </Button>
+                <Button
+                  v-if="
+                    (record.progress ?? 0) >= 100 &&
+                    record.status === 1 &&
+                    record.progressConfirmed !== 1
+                  "
+                  danger
+                  size="small"
+                  type="link"
+                  @click="openProgressAction('reject', record as any)"
+                >
+                  驳回
+                </Button>
+                <Button
+                  v-if="record.progressConfirmed === 1"
+                  size="small"
+                  type="link"
+                  @click="openScore(record as any)"
+                >
+                  {{ record.scoreGrade ? '改评' : '评分' }}
+                </Button>
+              </Space>
             </template>
           </template>
         </Table>

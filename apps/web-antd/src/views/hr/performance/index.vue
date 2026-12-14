@@ -7,6 +7,7 @@ import { Page } from '@vben/common-ui';
 
 import {
   Button,
+  DatePicker,
   Form,
   Input,
   message,
@@ -17,6 +18,7 @@ import {
   Table,
   Tag,
 } from 'ant-design-vue';
+import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 
 import {
@@ -29,7 +31,10 @@ import {
   submitPerformance,
   updatePerformance,
 } from '#/api/hr';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import { useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
 
@@ -47,9 +52,17 @@ const STATUS_COLOR: Record<number, string> = {
   2: 'success',
 };
 
+const PERFORMANCE_STATUS_MAP: Record<number, string> = {
+  0: '草稿',
+  1: '已提交',
+  2: '已确认',
+};
+
 const { canFeat } = useHrAccess();
 const canManage = computed(() => canFeat('feat.performance.score'));
 const canView = computed(() => canFeat('feat.performance.view'));
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 const loading = ref(false);
 const list = ref<PerformanceReviewVO[]>([]);
@@ -75,11 +88,53 @@ const form = reactive({
   scoreGrade: 2,
 });
 
+function currentPeriodKey(periodType = 1) {
+  if (periodType === 2) {
+    const q = Math.ceil((dayjs().month() + 1) / 3);
+    return `${dayjs().format('YYYY')}-Q${q}`;
+  }
+  return dayjs().format('YYYY-MM');
+}
+
+/** 周期展示：2026年9月 / 2026年第3季度（不要显示「月 2026-09」这种半成品） */
+function formatPeriodLabel(periodType?: number, periodKey?: string) {
+  const key = (periodKey || '').trim();
+  if (!key) return '-';
+  if (periodType === 2) {
+    const m = key.match(/^(\d{4})-Q([1-4])$/i);
+    if (m) return `${m[1]}年第${m[2]}季度`;
+    return `季度 ${key}`;
+  }
+  const m = key.match(/^(\d{4})-(\d{2})$/);
+  if (m) {
+    const month = Number(m[2]);
+    if (month >= 1 && month <= 12) return `${m[1]}年${month}月`;
+  }
+  return `月度 ${key}`;
+}
+
+function quarterOptionsForYear(year = dayjs().year()) {
+  return [1, 2, 3, 4].map((q) => ({
+    label: `${year}年第${q}季度`,
+    value: `${year}-Q${q}`,
+  }));
+}
+
+const monthPickerValue = computed(() =>
+  form.periodType === 1 && form.periodKey
+    ? dayjs(form.periodKey, 'YYYY-MM')
+    : undefined,
+);
+
+function onMonthPick(value: Dayjs | null) {
+  form.periodKey = value ? value.format('YYYY-MM') : '';
+}
+
 const columns = [
   { dataIndex: 'employeeName', key: 'employeeName', title: '员工', width: 100 },
   { dataIndex: 'empNo', key: 'empNo', title: '工号', width: 90 },
   { dataIndex: 'deptName', key: 'deptName', title: '部门', width: 100 },
-  { dataIndex: 'period', key: 'period', title: '周期', width: 120 },
+  { dataIndex: 'period', key: 'period', title: '周期', width: 140 },
   { dataIndex: 'scoreGradeLabel', key: 'score', title: '评级', width: 70 },
   { dataIndex: 'task', key: 'task', title: '任务表现', width: 140 },
   {
@@ -122,7 +177,7 @@ function openCreate() {
   editingId.value = null;
   form.employeeId = undefined;
   form.periodType = 1;
-  form.periodKey = dayjs().format('YYYY-MM');
+  form.periodKey = currentPeriodKey(1);
   form.scoreGrade = 2;
   form.comment = '';
   hint.value = null;
@@ -211,6 +266,19 @@ async function onDelete(id: number) {
   await loadList();
 }
 
+function batchDelete() {
+  confirmBatchAction({
+    title: '批量删除绩效',
+    content: `确认删除选中的 ${checkedCount.value} 条绩效记录？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => deletePerformance(id),
+    onDone: async () => {
+      clearChecked();
+      await loadList();
+    },
+  });
+}
+
 onMounted(async () => {
   if (!canView.value) return;
   await loadEmployees();
@@ -252,7 +320,7 @@ onMounted(async () => {
         v-model:value="query.periodKey"
         allow-clear
         class="hr-w-period"
-        placeholder="如 2026-08 / 2026-Q3"
+        placeholder="周期：2026-09 或 2026-Q3"
       />
       <Select
         v-model:value="query.status"
@@ -281,28 +349,39 @@ onMounted(async () => {
       <Button v-if="canManage" type="primary" @click="openCreate">
         新建考核
       </Button>
+      <Button
+        v-if="canManage"
+        danger
+        :disabled="checkedCount === 0"
+        @click="batchDelete"
+      >
+        批量删除
+      </Button>
+      <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+      <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+        取消选择
+      </Button>
     </div>
 
     <Table
       :columns="columns"
       :data-source="list"
       :loading="loading"
+      :row-selection="rowSelection"
       row-key="id"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        showSizeChanger: true,
-        onChange: (page: number, pageSize: number) => {
-          pagination.current = page;
-          pagination.pageSize = pageSize;
-          loadList();
-        },
-      }"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (page: number, pageSize: number) => {
+            pagination.current = page;
+            pagination.pageSize = pageSize;
+            loadList();
+          },
+        })
+      "
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'period'">
-          {{ record.periodType === 2 ? '季' : '月' }} {{ record.periodKey }}
+          {{ formatPeriodLabel(record.periodType, record.periodKey) }}
         </template>
         <template v-else-if="column.key === 'task'">
           <span class="text-xs text-gray-600">
@@ -316,7 +395,11 @@ onMounted(async () => {
         </template>
         <template v-else-if="column.key === 'status'">
           <Tag :color="STATUS_COLOR[record.status ?? 0]">
-            {{ record.statusLabel || record.status }}
+            {{
+              record.statusLabel ||
+              PERFORMANCE_STATUS_MAP[record.status ?? 0] ||
+              record.status
+            }}
           </Tag>
         </template>
         <template v-else-if="column.key === 'action'">
@@ -387,19 +470,29 @@ onMounted(async () => {
             ]"
             @change="
               () => {
-                form.periodKey =
-                  form.periodType === 2
-                    ? `${dayjs().format('YYYY')}-Q${Math.ceil((dayjs().month() + 1) / 3)}`
-                    : dayjs().format('YYYY-MM');
+                form.periodKey = currentPeriodKey(form.periodType);
               }
             "
           />
         </Form.Item>
         <Form.Item label="考核周期" required>
-          <Input
+          <DatePicker
+            v-if="form.periodType === 1"
+            :value="monthPickerValue"
+            :disabled="!!editingId"
+            class="w-full"
+            format="YYYY年M月"
+            picker="month"
+            placeholder="选择月份"
+            @change="onMonthPick"
+          />
+          <Select
+            v-else
             v-model:value="form.periodKey"
             :disabled="!!editingId"
-            :placeholder="form.periodType === 2 ? '2026-Q3' : '2026-08'"
+            :options="quarterOptionsForYear()"
+            class="w-full"
+            placeholder="选择季度"
           />
         </Form.Item>
         <Form.Item label="任务表现参考">

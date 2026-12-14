@@ -40,13 +40,23 @@ import {
 import FacePunchModal from '#/components/face-punch-modal/index.vue';
 import { resolveMyEmployeeId } from '#/utils/hr/resolve-employee-id';
 import AdvancePanels from '#/views/hr/attendance/advance-panels.vue';
-import { ATTENDANCE_STATUS_MAP } from '#/views/hr/constants';
+import {
+  ATTENDANCE_STATUS_MAP,
+  ATTENDANCE_STATUS_COLOR,
+  statusTagColor,
+} from '#/views/hr/constants';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import { hasAnyRole, HR_ROLE, useHrAccess } from '#/views/hr/roles';
-import { onTablePageChange } from '#/views/hr/table-utils';
+import { hrTablePagination, onTablePageChange } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
+
+import '#/views/hr/hr-common.css';
 
 const userStore = useUserStore();
 const { canFeat } = useHrAccess();
 const mainTab = ref('records');
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 /** 仅超管可选员工代打卡 */
 const isSuperAdmin = computed(() =>
@@ -207,7 +217,7 @@ async function handleSubmit() {
     modalOpen.value = false;
     await loadData();
   } catch {
-    // handled
+    // 已由拦截器处理
   }
 }
 
@@ -217,6 +227,19 @@ async function handleDelete(record: AttendanceVO) {
   await loadData();
 }
 
+function batchDelete() {
+  confirmBatchAction({
+    title: '批量删除考勤',
+    content: `确认删除选中的 ${checkedCount.value} 条考勤记录？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => deleteAttendance(id),
+    onDone: async () => {
+      clearChecked();
+      await loadData();
+    },
+  });
+}
+
 async function handleExport() {
   exportLoading.value = true;
   try {
@@ -224,7 +247,7 @@ async function handleExport() {
     downloadFileFromBlob({ fileName: '考勤台账.xlsx', source: blob });
     message.success('导出成功');
   } catch {
-    // handled
+    // 已由拦截器处理
   } finally {
     exportLoading.value = false;
   }
@@ -263,11 +286,26 @@ onMounted(async () => {
           <Button type="default" @click="openFacePunch('check-out')">
             人脸下班打卡
           </Button>
+          <span class="text-xs text-gray-500">
+            休息日/节假日须先提交并获批加班申请，才能打卡
+          </span>
           <Button :loading="exportLoading" @click="handleExport">
             导出 Excel
           </Button>
           <Button v-if="isHrStaff" class="ml-auto" @click="openCreate">
             手动补录
+          </Button>
+          <Button
+            v-if="isHrStaff"
+            danger
+            :disabled="checkedCount === 0"
+            @click="batchDelete"
+          >
+            批量删除
+          </Button>
+          <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+          <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+            取消选择
           </Button>
         </div>
 
@@ -275,14 +313,15 @@ onMounted(async () => {
           :columns="columns"
           :data-source="list"
           :loading="loading"
-          :pagination="pagination"
+          :pagination="hrTablePagination(pagination)"
+          :row-selection="rowSelection"
           :scroll="{ x: 900 }"
           row-key="id"
           @change="handleTableChange"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'status'">
-              <Tag>
+              <Tag :color="statusTagColor(ATTENDANCE_STATUS_COLOR, record.status)">
                 {{ ATTENDANCE_STATUS_MAP[record.status] ?? record.status }}
               </Tag>
             </template>

@@ -16,7 +16,13 @@ import {
   Space,
   Switch,
   Table,
+  Tag,
 } from 'ant-design-vue';
+
+import {
+  COMMON_STATUS_COLOR,
+  statusTagColor,
+} from '#/views/hr/constants';
 
 import {
   createSeniorityGrade,
@@ -24,9 +30,11 @@ import {
   getSeniorityGradeList,
   updateSeniorityGrade,
 } from '#/api/hr/salary';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 const loading = ref(false);
 const list = ref<SeniorityGradeVO[]>([]);
+const pagination = reactive({ current: 1, pageSize: 10, total: 0 });
 const open = ref(false);
 const editingId = ref<null | number>(null);
 const form = reactive({
@@ -67,6 +75,8 @@ async function load() {
   loading.value = true;
   try {
     list.value = await getSeniorityGradeList();
+    pagination.total = list.value.length;
+    pagination.current = 1;
   } finally {
     loading.value = false;
   }
@@ -140,11 +150,21 @@ onMounted(load);
       :columns="columns"
       :data-source="list"
       :loading="loading"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (page: number, pageSize: number) => {
+            pagination.current = page;
+            pagination.pageSize = pageSize;
+          },
+        })
+      "
       row-key="id"
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'status'">
-          {{ record.status === 1 ? '是' : '否' }}
+          <Tag :color="statusTagColor(COMMON_STATUS_COLOR, record.status)">
+            {{ record.status === 1 ? '启用' : '禁用' }}
+          </Tag>
         </template>
         <template v-else-if="column.key === 'action'">
           <Space>

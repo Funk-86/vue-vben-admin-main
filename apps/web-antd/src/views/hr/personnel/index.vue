@@ -31,7 +31,10 @@ import {
   getPositionsByDept,
 } from '#/api/hr';
 import { flattenDepartments } from '#/views/hr/constants';
+import { confirmBatchAction } from '#/views/hr/batch-action';
 import { ROLE_NAME_MAP, useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
 
@@ -43,10 +46,20 @@ const STATUS_COLOR: Record<number, string> = {
   4: 'green',
 };
 
+const PERSONNEL_STATUS_MAP: Record<number, string> = {
+  0: '待审批',
+  1: '已通过',
+  2: '已拒绝',
+  3: '已撤销',
+  4: '已生效',
+};
+
 const { canFeat } = useHrAccess();
 const canApprove = computed(() => canFeat('feat.personnel.approve'));
 const canApply = computed(() => canFeat('feat.personnel.apply'));
 const canEffect = computed(() => canFeat('feat.personnel.effect'));
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 const loading = ref(false);
 const list = ref<PersonnelChangeVO[]>([]);
@@ -220,6 +233,53 @@ async function onEffect(id: number) {
   await loadList();
 }
 
+function batchApprove(approved: boolean) {
+  const ids = list.value
+    .filter(
+      (r) =>
+        checkedKeys.value.includes(r.id) &&
+        r.status === 0 &&
+        r.actionableByMe === true,
+    )
+    .map((r) => r.id);
+  if (ids.length === 0) {
+    message.warning('请勾选待审批且可操作的单据');
+    return;
+  }
+  confirmBatchAction({
+    title: approved ? '批量通过' : '批量驳回',
+    content: approved
+      ? `确认通过选中的 ${ids.length} 条申请？`
+      : `确认驳回选中的 ${ids.length} 条申请？`,
+    ids,
+    run: (id) => approvePersonnelChange(id, { approved }),
+    onDone: async () => {
+      clearChecked();
+      await loadList();
+    },
+  });
+}
+
+function batchEffect() {
+  const ids = list.value
+    .filter((r) => checkedKeys.value.includes(r.id) && r.status === 1)
+    .map((r) => r.id);
+  if (ids.length === 0) {
+    message.warning('请勾选已通过待生效的单据');
+    return;
+  }
+  confirmBatchAction({
+    title: '批量生效',
+    content: `确认生效选中的 ${ids.length} 条申请？`,
+    ids,
+    run: (id) => effectPersonnelChange(id),
+    onDone: async () => {
+      clearChecked();
+      await loadList();
+    },
+  });
+}
+
 onMounted(async () => {
   await loadMeta();
   await loadList();
@@ -271,24 +331,50 @@ onMounted(async () => {
       <Button v-if="canApply" type="primary" @click="openCreate">
         发起申请
       </Button>
+      <Button
+        v-if="canApprove"
+        type="primary"
+        :disabled="checkedCount === 0"
+        @click="batchApprove(true)"
+      >
+        批量通过
+      </Button>
+      <Button
+        v-if="canApprove"
+        danger
+        :disabled="checkedCount === 0"
+        @click="batchApprove(false)"
+      >
+        批量驳回
+      </Button>
+      <Button
+        v-if="canEffect"
+        :disabled="checkedCount === 0"
+        @click="batchEffect"
+      >
+        批量生效
+      </Button>
+      <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+      <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+        取消选择
+      </Button>
     </div>
 
     <Table
       :columns="columns"
       :data-source="list"
       :loading="loading"
+      :row-selection="rowSelection"
       row-key="id"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        showSizeChanger: true,
-        onChange: (page: number, pageSize: number) => {
-          pagination.current = page;
-          pagination.pageSize = pageSize;
-          loadList();
-        },
-      }"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (page: number, pageSize: number) => {
+            pagination.current = page;
+            pagination.pageSize = pageSize;
+            loadList();
+          },
+        })
+      "
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'summary'">
@@ -296,13 +382,17 @@ onMounted(async () => {
         </template>
         <template v-else-if="column.key === 'status'">
           <Tag :color="STATUS_COLOR[record.status] || 'default'">
-            {{ record.statusLabel }}
+            {{
+              record.statusLabel ||
+              PERSONNEL_STATUS_MAP[record.status] ||
+              record.status
+            }}
           </Tag>
         </template>
         <template v-else-if="column.key === 'action'">
           <Space>
             <Button
-              v-if="canApprove && record.status === 0"
+              v-if="canApprove && record.status === 0 && record.actionableByMe === true"
               type="link"
               size="small"
               @click="onApprove(record.id, true)"
@@ -310,7 +400,7 @@ onMounted(async () => {
               通过
             </Button>
             <Button
-              v-if="canApprove && record.status === 0"
+              v-if="canApprove && record.status === 0 && record.actionableByMe === true"
               type="link"
               size="small"
               danger
@@ -327,7 +417,10 @@ onMounted(async () => {
               生效
             </Button>
             <Button
-              v-if="record.status === 0 || record.status === 1"
+              v-if="
+                (record.status === 0 || record.status === 1) &&
+                record.cancellableByMe
+              "
               type="link"
               size="small"
               @click="onCancel(record.id)"

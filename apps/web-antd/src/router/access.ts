@@ -26,7 +26,7 @@ function collectPagePaths(accessCodes: string[]): Set<string> {
 }
 
 /** 不在页面字典里也必须保留（下拉「个人中心」等） */
-const ALWAYS_ALLOW_PATHS = new Set(['/profile']);
+const ALWAYS_ALLOW_PATHS = new Set(['/profile', '/hr/notifications']);
 
 function filterRoutesByPageDict(
   routes: RouteRecordRaw[],

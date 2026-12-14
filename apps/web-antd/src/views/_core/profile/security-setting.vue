@@ -25,6 +25,11 @@ const mfaOpen = ref(false);
 const mfaSetup = ref<MfaSetupVO | null>(null);
 const mfaCode = ref('');
 
+const stepUpOpen = ref(false);
+const stepUpField = ref('');
+const stepUpPassword = ref('');
+const stepUpMfa = ref('');
+
 const formSchema = computed(() => {
   const s = settings.value;
   return [
@@ -46,8 +51,8 @@ const formSchema = computed(() => {
       fieldName: 'securityQuestion',
       label: '密保问题',
       description: s?.hasSecurityQuestion
-        ? `已设置：${s.securityQuestion}`
-        : '未设置密保问题，密保问题可有效保护账户安全',
+        ? `已设置：${s.securityQuestion}（忘记密码时需答对）`
+        : '未设置密保问题；设置后，忘记密码除邮箱验证码外还需答对密保',
       value: !!s?.securityQuestionEnabled,
     },
     {
@@ -95,8 +100,20 @@ async function onChange(payload: { fieldName: string; value: boolean }) {
       mfaCode.value = '';
       mfaOpen.value = true;
     } catch {
-      // interceptor
+      // 拦截器统一处理
     }
+    await load();
+    return;
+  }
+
+  if (
+    !value &&
+    (fieldName === 'mfa' || fieldName === 'securityQuestion')
+  ) {
+    stepUpField.value = fieldName;
+    stepUpPassword.value = '';
+    stepUpMfa.value = '';
+    stepUpOpen.value = true;
     await load();
     return;
   }
@@ -108,6 +125,26 @@ async function onChange(payload: { fieldName: string; value: boolean }) {
   } catch {
     await load();
   }
+}
+
+async function submitStepUp() {
+  if (!stepUpPassword.value.trim() && !stepUpMfa.value.trim()) {
+    message.warning('请填写当前密码或 MFA 验证码');
+    return;
+  }
+  try {
+    await toggleSecuritySetting({
+      field: stepUpField.value,
+      enabled: false,
+      password: stepUpPassword.value.trim() || undefined,
+      mfaCode: stepUpMfa.value.trim() || undefined,
+    });
+    message.success('已关闭');
+    stepUpOpen.value = false;
+  } catch {
+    // 拦截器统一处理
+  }
+  await load();
 }
 
 async function submitQuestion() {
@@ -159,6 +196,25 @@ onMounted(load);
         </Form.Item>
         <Form.Item label="答案" required>
           <Input.Password v-model:value="questionForm.answer" />
+        </Form.Item>
+      </Form>
+    </Modal>
+
+    <Modal
+      v-model:open="stepUpOpen"
+      title="关闭前请验证身份"
+      ok-text="确认关闭"
+      @ok="submitStepUp"
+    >
+      <p class="mb-3 text-sm text-gray-600">
+        关闭密保或 MFA 前，请验证当前密码，或填写仍有效的 MFA 验证码。
+      </p>
+      <Form layout="vertical">
+        <Form.Item label="当前密码">
+          <Input.Password v-model:value="stepUpPassword" autocomplete="current-password" />
+        </Form.Item>
+        <Form.Item label="MFA 验证码">
+          <Input v-model:value="stepUpMfa" :maxlength="6" placeholder="未开启 MFA 可留空" />
         </Form.Item>
       </Form>
     </Modal>

@@ -2,22 +2,42 @@ import { requestClient } from '#/api/request';
 
 export interface JobPostVO {
   createdAt?: string;
+  deptId?: number;
+  deptName?: string;
   id: number;
   jdText?: string;
+  positionId?: number;
+  positionName?: string;
   status?: string;
   title: string;
 }
 
 export interface JobPostCreateParams {
   jdText?: string;
+  positionId: number;
   status?: string;
   title: string;
 }
 
 export interface JobPostUpdateParams {
   jdText?: string;
+  positionId?: number;
   status?: string;
   title?: string;
+}
+
+export interface ApplicationDecisionResultVO {
+  decision?: string;
+  deptId?: number;
+  deptName?: string;
+  empNo?: string;
+  employeeId?: number;
+  employeeStatus?: number;
+  hireDate?: string;
+  positionId?: number;
+  positionName?: string;
+  probationEnd?: string;
+  username?: string;
 }
 
 export interface ApplicationVO {
@@ -89,9 +109,12 @@ export async function decideApplication(
       : decision === 'REJECT' || decision === 'REJECTED'
         ? 'REJECTED'
         : decision;
-  return requestClient.put(`/recruit/applications/${id}/decision`, {
-    decision: normalized,
-  });
+  return requestClient.put<ApplicationDecisionResultVO>(
+    `/recruit/applications/${id}/decision`,
+    {
+      decision: normalized,
+    },
+  );
 }
 
 /** 面试结束后，面试官允许候选人再次投递 */
@@ -109,4 +132,33 @@ export async function getInvitePublic(token: string) {
 
 export async function registerCandidate(data: CandidateRegisterParams) {
   return requestClient.post('/auth/candidate/register', data);
+}
+
+export interface CandidateAccountVO {
+  createdAt?: string;
+  id: number;
+  lastLogin?: string;
+  status?: number;
+  username: string;
+}
+
+export async function listCandidateAccounts(keyword?: string) {
+  return requestClient.get<CandidateAccountVO[]>('/recruit/candidates', {
+    params: keyword ? { keyword } : undefined,
+  });
+}
+
+export async function createCandidateAccount(data: {
+  password: string;
+  username: string;
+}) {
+  return requestClient.post<CandidateAccountVO>('/recruit/candidates', data);
+}
+
+export async function updateCandidateStatus(id: number, status: 0 | 1) {
+  return requestClient.put(`/recruit/candidates/${id}/status`, { status });
+}
+
+export async function resetCandidatePassword(id: number, password: string) {
+  return requestClient.put(`/recruit/candidates/${id}/password`, { password });
 }

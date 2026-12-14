@@ -67,6 +67,14 @@ export interface InterviewRecordingVO {
   source?: string;
 }
 
+export interface InterviewAlertVO {
+  content: string;
+  createdAt?: string;
+  createdBy?: number;
+  id: number;
+  sessionId?: number;
+}
+
 function apiBaseUrl() {
   const raw = import.meta.env.VITE_GLOB_API_URL || '/api';
   if (typeof raw === 'string' && /^https?:\/\//i.test(raw)) {
@@ -95,30 +103,41 @@ async function readSseStream(
   }
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split('\n');
-    buffer = parts.pop() || '';
-    for (const line of parts) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith(':')) continue;
-      if (trimmed.startsWith('data:')) {
-        const data = trimmed.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        // Spring SseEmitter may JSON-encode strings (quoted)
-        if (data.startsWith('"') && data.endsWith('"')) {
-          try {
-            onChunk(JSON.parse(data) as string);
-            continue;
-          } catch {
-            // fallthrough
+  let gotChunk = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n');
+      buffer = parts.pop() || '';
+      for (const line of parts) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(':')) continue;
+        if (trimmed.startsWith('data:')) {
+          const data = trimmed.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          // Spring SseEmitter 可能对字符串做 JSON 编码（带引号）
+          if (data.startsWith('"') && data.endsWith('"')) {
+            try {
+              onChunk(JSON.parse(data) as string);
+              gotChunk = true;
+              continue;
+            } catch {
+              // 继续落到下一分支
+            }
           }
+          onChunk(data);
+          gotChunk = true;
         }
-        onChunk(data);
       }
     }
+  } catch (error: any) {
+    // 后端 SSE 结束时偶发连接被掐断（HTTP2 PROTOCOL_ERROR）；已收到正文则视为成功
+    if (gotChunk) {
+      return;
+    }
+    throw error;
   }
 }
 
@@ -199,6 +218,18 @@ export async function listRecordings(id: number) {
   return requestClient.get<InterviewRecordingVO[]>(
     `/interviews/${id}/recording`,
   );
+}
+
+export async function sendInterviewAlert(id: number, content: string) {
+  return requestClient.post<InterviewAlertVO>(`/interviews/${id}/alerts`, {
+    content,
+  });
+}
+
+export async function listInterviewAlerts(id: number, afterId?: number) {
+  return requestClient.get<InterviewAlertVO[]>(`/interviews/${id}/alerts`, {
+    params: afterId ? { afterId } : undefined,
+  });
 }
 
 export async function openInterviewOpening(

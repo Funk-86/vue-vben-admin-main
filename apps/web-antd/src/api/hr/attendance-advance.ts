@@ -3,6 +3,11 @@ import type { PageQuery, PageResult } from './types';
 import { requestClient } from '#/api/request';
 
 export interface OvertimeRequestVO {
+  actionableByMe?: boolean;
+  cancellableByMe?: boolean;
+  currentAssigneeHint?: string;
+  currentNodeLabel?: string;
+
   approveRemark?: string;
   approveTime?: string;
   employeeId: number;
@@ -17,6 +22,11 @@ export interface OvertimeRequestVO {
 }
 
 export interface AttendanceAppealVO {
+  actionableByMe?: boolean;
+  cancellableByMe?: boolean;
+  currentAssigneeHint?: string;
+  currentNodeLabel?: string;
+
   approveRemark?: string;
   approveTime?: string;
   attendDate: string;
@@ -33,6 +43,11 @@ export interface AttendanceAppealVO {
 }
 
 export interface FieldWorkRequestVO {
+  actionableByMe?: boolean;
+  cancellableByMe?: boolean;
+  currentAssigneeHint?: string;
+  currentNodeLabel?: string;
+
   approveRemark?: string;
   approveTime?: string;
   employeeId: number;
@@ -59,10 +74,11 @@ export async function getOvertimeRequests(
 
 export async function createOvertimeRequest(data: {
   endTime: string;
-  hours: number;
+  hours?: number;
   reason: string;
   startTime: string;
   workDate: string;
+  workDateEnd?: string;
 }) {
   return requestClient.post('/attendance/overtime/requests', data);
 }

@@ -21,6 +21,8 @@ export interface DepartmentVO {
   deptCode: string;
   deptName: string;
   id: number;
+  leaderId?: number;
+  leaderName?: string;
   parentId: number;
   sortOrder?: number;
   status: number;
@@ -43,6 +45,7 @@ export interface EmployeeCreateParams {
   employmentType?: number;
   gender?: number;
   hireDate: string;
+  managerEmployeeId?: null | number;
   name: string;
   password: string;
   phone?: string;
@@ -57,6 +60,8 @@ export interface EmployeeUpdateParams {
   email?: string;
   employmentType?: number;
   gender?: number;
+  /** 直属上级；传 null 表示改为由部门负责人审批 */
+  managerEmployeeId?: null | number;
   name?: string;
   /** 仅超级管理员可传，用于重置登录密码 */
   password?: string;
@@ -65,6 +70,8 @@ export interface EmployeeUpdateParams {
   /** 仅 HR/超管可修改系统角色 */
   roleCode?: string;
   status?: number;
+  /** 登录用户名。仅人事或超级管理员可修改 */
+  username?: string;
 }
 
 export interface EmployeeVO {
@@ -80,6 +87,8 @@ export interface EmployeeVO {
   hireDate: string;
   id: number;
   idCard?: string;
+  managerEmployeeId?: number;
+  managerName?: string;
   name: string;
   phone?: string;
   positionId: number;
@@ -89,6 +98,8 @@ export interface EmployeeVO {
   /** 系统角色编码 */
   roleCode?: string;
   seniorityAdjustYears?: number;
+  /** 登录用户名，不是工号 */
+  username?: string;
   status: number;
 }
 
@@ -114,6 +125,10 @@ export interface LeaveTypeVO {
 }
 
 export interface LeaveRequestVO {
+  actionableByMe?: boolean;
+  cancellableByMe?: boolean;
+  currentAssigneeHint?: string;
+  currentNodeLabel?: string;
   days: number;
   employeeName?: string;
   endTime: string;
@@ -156,4 +171,11 @@ export interface SalaryVO {
   seniorityYears?: number;
   status: number;
   taskBonus?: number;
+  socialInsurance?: number;
+  housingFund?: number;
+  incomeTax?: number;
+  versionNo?: number;
+  locked?: number;
+  traceDetail?: string;
+  adjustPending?: number;
 }

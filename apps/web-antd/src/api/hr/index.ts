@@ -19,3 +19,4 @@ export * from './recruit';
 export * from './salary';
 export * from './task';
 export * from './types';
+export * from './holiday';

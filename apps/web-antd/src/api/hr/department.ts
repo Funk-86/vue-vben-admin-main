@@ -25,7 +25,7 @@ export async function updateDepartment(
   id: number,
   data: {
     deptName: string;
-    leaderId?: number;
+    leaderId?: null | number;
     sortOrder?: number;
     status?: number;
   },

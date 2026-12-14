@@ -26,6 +26,7 @@ import {
   runContractExpireRemind,
 } from '#/api/hr';
 import { flattenDepartments } from '#/views/hr/constants';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 import '#/views/hr/hr-common.css';
 
@@ -224,13 +225,7 @@ onMounted(async () => {
       :columns="columns"
       :data-source="list"
       :loading="loading"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        showSizeChanger: true,
-        showTotal: (total: number) => `共 ${total} 条`,
-      }"
+      :pagination="hrTablePagination(pagination)"
       :scroll="{ x: 1000 }"
       row-key="documentId"
       @change="

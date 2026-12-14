@@ -17,8 +17,13 @@ import {
 import dayjs from 'dayjs';
 
 import { getDashboardCalendar } from '#/api/hr';
+import { useHolidayMarks } from '#/views/hr/use-holiday-marks';
+
+import '#/views/hr/hr-common.css';
 
 const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
+
+const { ensureForMonth, markOf } = useHolidayMarks();
 
 const loading = ref(false);
 const currentMonth = ref<Dayjs>(dayjs().startOf('month'));
@@ -50,15 +55,21 @@ const calendarCells = computed(() => {
 
   const firstWeekday = currentMonth.value.startOf('month').day();
   const leading = (firstWeekday + 6) % 7;
-  const cells: Array<{ day?: number; status?: number }> = [];
+  const cells: Array<{
+    day?: number;
+    mark?: 'rest' | 'work' | null;
+    status?: number;
+  }> = [];
 
   for (let i = 0; i < leading; i++) {
     cells.push({});
   }
 
   for (let day = 1; day <= data.totalDays; day++) {
+    const d = currentMonth.value.startOf('month').add(day - 1, 'day');
     cells.push({
       day,
+      mark: markOf(d),
       status: data.dayStatus[day - 1] ?? 0,
     });
   }
@@ -73,6 +84,7 @@ const calendarCells = computed(() => {
 async function loadCalendar() {
   loading.value = true;
   try {
+    await ensureForMonth(currentMonth.value);
     calendar.value = await getDashboardCalendar(
       currentMonth.value.format('YYYY-MM'),
     );
@@ -152,11 +164,23 @@ watch(currentMonth, loadCalendar, { immediate: true });
         <div
           v-for="(cell, index) in calendarCells"
           :key="index"
-          class="flex h-10 items-center justify-center rounded text-sm"
+          class="flex h-12 items-center justify-center rounded text-sm"
           :class="cell.day ? 'font-medium' : ''"
           :style="cell.day ? cellStyle(cell.status) : undefined"
         >
-          {{ cell.day ?? '' }}
+          <div v-if="cell.day" class="hr-cal-day">
+            <span>{{ cell.day }}</span>
+            <span
+              v-if="cell.mark === 'rest'"
+              class="hr-day-mark is-rest"
+              >休</span
+            >
+            <span
+              v-else-if="cell.mark === 'work'"
+              class="hr-day-mark is-work"
+              >班</span
+            >
+          </div>
         </div>
       </div>
 
@@ -171,6 +195,14 @@ watch(currentMonth, loadCalendar, { immediate: true });
             :style="{ backgroundColor: meta.bg }"
           ></span>
           {{ meta.label }}
+        </span>
+        <span class="flex items-center gap-1">
+          <span class="hr-day-mark is-rest">休</span>
+          休息日/节假日
+        </span>
+        <span class="flex items-center gap-1">
+          <span class="hr-day-mark is-work">班</span>
+          调休上班
         </span>
       </div>
     </Spin>

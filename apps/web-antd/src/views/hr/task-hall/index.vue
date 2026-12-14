@@ -33,8 +33,13 @@ import {
   publishHallTask,
   reclaimHallTask,
 } from '#/api/hr';
-import { TASK_ASSIGNEE_STATUS_MAP } from '#/views/hr/constants';
+import {
+  TASK_ASSIGNEE_STATUS_MAP,
+  TASK_ASSIGNEE_STATUS_COLOR,
+  statusTagColor,
+} from '#/views/hr/constants';
 import { hasAnyRole, HR_ROLE, useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 const { canFeat, userRoles } = useHrAccess();
 const canPublish = computed(() => canFeat('feat.task.hall.publish'));
@@ -291,15 +296,15 @@ onMounted(async () => {
       :columns="columns"
       :data-source="records"
       :loading="loading"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        onChange: (p: number) => {
-          pagination.current = p;
-          loadList();
-        },
-      }"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (p: number, ps: number) => {
+            pagination.current = p;
+            pagination.pageSize = ps;
+            loadList();
+          },
+        })
+      "
       :scroll="{ x: tableScrollX }"
       row-key="id"
       table-layout="fixed"
@@ -471,7 +476,7 @@ onMounted(async () => {
         >
           <span>{{ a.employeeName || a.employeeId }}</span>
           <span>
-            {{ TASK_ASSIGNEE_STATUS_MAP[a.status ?? -1] || a.status }}
+            <Tag :color="statusTagColor(TASK_ASSIGNEE_STATUS_COLOR, a.status)">{{ TASK_ASSIGNEE_STATUS_MAP[a.status ?? -1] || a.status }}</Tag>
             <span v-if="a.progress != null"> · {{ a.progress }}%</span>
           </span>
         </div>

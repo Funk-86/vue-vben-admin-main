@@ -17,6 +17,7 @@ import {
 import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
 import {
   Button,
@@ -46,14 +47,27 @@ import {
   uploadEmployeeDocument,
 } from '#/api/hr';
 import { flattenDepartments } from '#/views/hr/constants';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import { useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
 
 const router = useRouter();
+const userStore = useUserStore();
 const { canFeat, canPage } = useHrAccess();
 const canUpload = computed(() => canFeat('feat.document.self'));
 const canFilterOrg = computed(() => canFeat('feat.employee.manage'));
+/** HR 可删任意；本人仅可删自己上传的文档 */
+function canDeleteRow(record: EmployeeDocumentVO) {
+  if (canFilterOrg.value) return true;
+  if (!canUpload.value) return false;
+  const me = userStore.userInfo?.realName || userStore.userInfo?.username;
+  return !!me && !!record.uploaderName && record.uploaderName === me;
+}
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 const loading = ref(false);
 const list = ref<EmployeeDocumentVO[]>([]);
@@ -350,6 +364,19 @@ async function onDelete(record: EmployeeDocumentVO) {
   await loadData();
 }
 
+function batchDelete() {
+  confirmBatchAction({
+    title: '批量删除文档',
+    content: `确认删除选中的 ${checkedCount.value} 份文档？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => deleteEmployeeDocument(id),
+    onDone: async () => {
+      clearChecked();
+      await loadData();
+    },
+  });
+}
+
 function formatSize(size?: number) {
   if (size === null || size === undefined) return '-';
   if (size < 1024) return `${size} B`;
@@ -447,10 +474,21 @@ onMounted(async () => {
           上传文档
         </Button>
         <Button
+          danger
+          :disabled="checkedCount === 0 || !canFilterOrg"
+          @click="batchDelete"
+        >
+          批量删除
+        </Button>
+        <Button
           v-if="canPage('/hr/contract-expire')"
           @click="router.push('/hr/contract-expire')"
         >
           合同到期工作台
+        </Button>
+        <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+        <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+          取消选择
         </Button>
       </div>
     </div>
@@ -459,13 +497,8 @@ onMounted(async () => {
       :columns="columns"
       :data-source="list"
       :loading="loading"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        showSizeChanger: true,
-        showTotal: (total: number) => `共 ${total} 条`,
-      }"
+      :pagination="hrTablePagination(pagination)"
+      :row-selection="rowSelection"
       :scroll="{ x: 1300 }"
       row-key="id"
       @change="handleTableChange"
@@ -513,6 +546,7 @@ onMounted(async () => {
               下载
             </Button>
             <Popconfirm
+              v-if="canDeleteRow(record as EmployeeDocumentVO)"
               title="确定删除该文档？"
               @confirm="onDelete(record as any)"
             >

@@ -158,7 +158,7 @@ onMounted(async () => {
   try {
     await loadProfile();
   } catch {
-    // handled
+    // 已由拦截器处理
   }
 });
 </script>

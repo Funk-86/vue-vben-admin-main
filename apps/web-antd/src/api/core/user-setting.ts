@@ -38,6 +38,8 @@ export async function updateNotificationSettings(data: {
 export async function toggleSecuritySetting(data: {
   enabled: boolean;
   field: string;
+  mfaCode?: string;
+  password?: string;
 }) {
   return requestClient.put('/auth/settings/security/toggle', data);
 }

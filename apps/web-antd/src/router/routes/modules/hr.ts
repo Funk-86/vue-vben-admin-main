@@ -3,6 +3,7 @@ import type { RouteRecordRaw } from 'vue-router';
 import {
   ROLE_ALL,
   ROLE_CANDIDATE,
+  HR_ROLE,
   ROLE_HR_COMP,
   ROLE_HR_ER,
   ROLE_HR_SSC,
@@ -100,7 +101,7 @@ const routes: RouteRecordRaw[] = [
         path: '/hr/contract',
         component: () => import('#/views/hr/contract/index.vue'),
         meta: {
-          authority: ROLE_HR_SSC,
+          authority: [...ROLE_HR_SSC, HR_ROLE.HR_ER],
           icon: 'lucide:file-signature',
           title: '合同主数据',
         },
@@ -273,7 +274,7 @@ const routes: RouteRecordRaw[] = [
         path: '/hr/retire',
         component: () => import('#/views/hr/retire/index.vue'),
         meta: {
-          authority: ROLE_HR_ER,
+          authority: [...ROLE_HR_ER, HR_ROLE.HR_COMP],
           icon: 'lucide:person-standing',
           title: '退休管理',
         },
@@ -373,6 +374,26 @@ const routes: RouteRecordRaw[] = [
           authority: ROLE_HR_ER,
           icon: 'lucide:scroll-text',
           title: '操作日志',
+        },
+      },
+    ],
+  },
+  {
+    meta: {
+      hideInMenu: true,
+      title: '消息',
+    },
+    name: 'HrMessageRoot',
+    path: '/messages',
+    children: [
+      {
+        name: 'HrNotifications',
+        path: '/hr/notifications',
+        component: () => import('#/views/hr/notification/index.vue'),
+        meta: {
+          hideInMenu: true,
+          ignoreAccess: true,
+          title: '全部消息',
         },
       },
     ],

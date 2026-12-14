@@ -3,6 +3,14 @@ import { requestClient } from '#/api/request';
 export function listShifts() {
   return requestClient.get('/attendance-groups/shifts');
 }
+export function createShift(data: {
+  endTime: string;
+  name?: string;
+  shiftName?: string;
+  startTime: string;
+}) {
+  return requestClient.post('/attendance-groups/shifts', data);
+}
 export function listGroups() {
   return requestClient.get('/attendance-groups');
 }
@@ -28,4 +36,7 @@ export function generateSchedules(id: number, year: number, month: number) {
     year,
     month,
   });
+}
+export function deleteGroup(id: number) {
+  return requestClient.delete(`/attendance-groups/${id}`);
 }

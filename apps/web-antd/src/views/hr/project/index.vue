@@ -34,21 +34,25 @@ import {
   updateProject,
   updateProjectProgress,
 } from '#/api/hr';
-import { TASK_STATUS_MAP } from '#/views/hr/constants';
+import {
+  TASK_STATUS_MAP,
+  PROJECT_STATUS_MAP,
+  PROJECT_STATUS_COLOR,
+  TASK_STATUS_COLOR,
+  statusTagColor,
+} from '#/views/hr/constants';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import { useHrAccess } from '#/views/hr/roles';
+import { hrTablePagination } from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
-
-const PROJECT_STATUS_MAP: Record<number, string> = {
-  0: '规划中',
-  1: '进行中',
-  2: '已完成',
-  3: '已关闭',
-};
 
 const { canFeat } = useHrAccess();
 const canManage = computed(() => canFeat('feat.project.manage'));
 const canSeeAll = computed(() => canFeat('feat.org.manage'));
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 
 const loading = ref(false);
 const list = ref<ProjectVO[]>([]);
@@ -190,6 +194,19 @@ async function submitClose() {
   });
 }
 
+function batchClose() {
+  confirmBatchAction({
+    title: '批量关闭项目',
+    content: `确认关闭选中的 ${checkedCount.value} 个项目？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => closeProject(id),
+    onDone: async () => {
+      clearChecked();
+      await loadList();
+    },
+  });
+}
+
 function openTaskCreate() {
   taskForm.title = '';
   taskForm.content = '';
@@ -289,28 +306,39 @@ onMounted(async () => {
       <Button v-if="canManage" type="primary" @click="openCreate">
         新建项目
       </Button>
+      <Button
+        v-if="canManage"
+        danger
+        :disabled="checkedCount === 0"
+        @click="batchClose"
+      >
+        批量关闭
+      </Button>
+      <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+      <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+        取消选择
+      </Button>
     </div>
 
     <Table
       :columns="columns"
       :data-source="list"
       :loading="loading"
+      :row-selection="rowSelection"
       row-key="id"
-      :pagination="{
-        current: pagination.current,
-        pageSize: pagination.pageSize,
-        total: pagination.total,
-        showSizeChanger: true,
-        onChange: (page: number, pageSize: number) => {
-          pagination.current = page;
-          pagination.pageSize = pageSize;
-          loadList();
-        },
-      }"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (page: number, pageSize: number) => {
+            pagination.current = page;
+            pagination.pageSize = pageSize;
+            loadList();
+          },
+        })
+      "
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'status'">
-          <Tag>{{ PROJECT_STATUS_MAP[record.status ?? 1] }}</Tag>
+          <Tag :color="statusTagColor(PROJECT_STATUS_COLOR, record.status ?? 1)">{{ PROJECT_STATUS_MAP[record.status ?? 1] }}</Tag>
         </template>
         <template v-else-if="column.key === 'progress'">
           <Progress :percent="record.progress ?? 0" size="small" />
@@ -375,7 +403,7 @@ onMounted(async () => {
           {{ detail.description || '无说明' }}
         </p>
         <p class="mb-1">
-          状态：{{ PROJECT_STATUS_MAP[detail.status ?? 1] }}
+          状态：<Tag :color="statusTagColor(PROJECT_STATUS_COLOR, detail.status ?? 1)">{{ PROJECT_STATUS_MAP[detail.status ?? 1] }}</Tag>
           <Tag v-if="detail.progressLocked" class="ml-2">进度已锁定</Tag>
         </p>
         <p class="mb-1">负责人：{{ detail.ownerName || '-' }}</p>
@@ -446,7 +474,9 @@ onMounted(async () => {
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'status'">
-              {{ TASK_STATUS_MAP[record.status ?? 0] }}
+              <Tag :color="statusTagColor(TASK_STATUS_COLOR, record.status ?? 0)">
+                {{ TASK_STATUS_MAP[record.status ?? 0] }}
+              </Tag>
             </template>
             <template v-else-if="column.dataIndex === 'progress'">
               {{ record.progress ?? 0 }}%

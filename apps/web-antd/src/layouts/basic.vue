@@ -269,7 +269,7 @@ async function handleNoticeClear() {
     notifications.value = [];
     unreadCount.value = 0;
   } catch {
-    // handled
+    // 已由拦截器处理
   }
 }
 
@@ -300,12 +300,12 @@ async function handleMakeAll() {
     });
     unreadCount.value = 0;
   } catch {
-    // handled
+    // 已由拦截器处理
   }
 }
 
 const viewAll = () => {
-  void router.push('/hr/task');
+  void router.push('/hr/notifications');
 };
 
 const handleClick = (item: NotificationItem) => {

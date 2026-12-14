@@ -15,8 +15,12 @@ import { initComponentAdapter } from './adapter/component';
 import { initSetupVbenForm } from './adapter/form';
 import App from './app.vue';
 import { router } from './router';
+import { setupIcons } from './setup-icons';
 
 async function bootstrap(namespace: string) {
+  // 离线图标：必须在首屏渲染前完成，避免 Iconify 在线拉取超时
+  setupIcons();
+
   // 初始化组件适配器
   await initComponentAdapter();
 

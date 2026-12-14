@@ -21,6 +21,11 @@ export const overridesPreferences = defineOverridesPreferences({
     enableRefreshToken: false,
     name: import.meta.env.VITE_APP_TITLE,
   },
+  logo: {
+    enable: true,
+    fit: 'contain',
+    source: '/logo.png',
+  },
   shortcutKeys: {
     enable: true,
     globalLockScreen: true,

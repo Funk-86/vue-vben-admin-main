@@ -102,7 +102,10 @@ export async function refreshTokenApi() {
 }
 
 export async function sendForgotPasswordCodeApi(email: string) {
-  return requestClient.post('/auth/forgot-password/send-code', { email });
+  return requestClient.post<{
+    requireSecurityQuestion: boolean;
+    securityQuestion?: string;
+  }>('/auth/forgot-password/send-code', { email });
 }
 
 export async function resetForgotPasswordApi(data: {
@@ -110,6 +113,7 @@ export async function resetForgotPasswordApi(data: {
   confirmPassword: string;
   email: string;
   newPassword: string;
+  securityAnswer?: string;
 }) {
   return requestClient.post('/auth/forgot-password/reset', data);
 }

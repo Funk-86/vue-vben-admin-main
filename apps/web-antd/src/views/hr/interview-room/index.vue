@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import type {
+  InterviewAlertVO,
   InterviewMessageVO,
   InterviewRecordingVO,
   InterviewReportVO,
@@ -14,12 +15,12 @@ import {
   ref,
   watch,
 } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Button, message, Textarea } from 'ant-design-vue';
+import { Button, Modal, message, Textarea } from 'ant-design-vue';
 import { Room, RoomEvent, Track } from 'livekit-client';
 
 import {
@@ -27,19 +28,26 @@ import {
   getInterview,
   getReport,
   getToken,
+  listInterviewAlerts,
   listMessages,
   listProctorEvents,
   listRecordings,
   openInterviewOpening,
   reportProctorEvents,
+  sendInterviewAlert,
   sendInterviewMessage,
   uploadRecording,
 } from '#/api/hr/interview';
+import {
+  ensureVideoDuration,
+  stampWebmDuration,
+} from '#/utils/hr/fix-webm-duration';
 import { hasAnyRole, HR_ROLE } from '#/views/hr/roles';
 
 defineOptions({ name: 'HrInterviewRoom' });
 
 const route = useRoute();
+const router = useRouter();
 const userStore = useUserStore();
 const accessStore = useAccessStore();
 
@@ -76,12 +84,29 @@ const PROCTOR_LABEL: Record<string, string> = {
   CAMERA_OFF: '摄像头关闭',
 };
 
+const PROCTOR_DETAIL_LABEL: Record<string, string> = {
+  'window blur': '浏览器窗口失去焦点',
+  'page hidden': '页面被切换到后台',
+  'video muted': '摄像头画面被关闭',
+  'video ended': '摄像头画面中断',
+};
+
+const DIMENSION_LABEL: Record<string, string> = {
+  clarity: '表达清晰度',
+  depth: '技术深度',
+  structure: '回答结构',
+  fit: '岗位匹配度',
+};
+
 const statusCode = ref('CREATED');
 const statusText = ref('准备中');
 const mediaError = ref('');
 const mediaReady = ref(false);
 const speaking = ref(false);
+const ttsPaused = ref(false);
 const streaming = ref(false);
+const voiceListening = ref(false);
+const voiceSupported = ref(false);
 const completing = ref(false);
 const inputText = ref('');
 const messages = ref<InterviewMessageVO[]>([]);
@@ -89,6 +114,12 @@ const report = ref<InterviewReportVO | null>(null);
 const proctorEvents = ref<ProctorEventVO[]>([]);
 const recordings = ref<InterviewRecordingVO[]>([]);
 const playbackUrls = ref<Record<number, string>>({});
+const interviewAlerts = ref<InterviewAlertVO[]>([]);
+const alertDraft = ref('');
+const alertSending = ref(false);
+const alertVisible = ref(false);
+const activeAlert = ref<InterviewAlertVO | null>(null);
+const lastAlertId = ref(0);
 const jobTitle = ref('');
 const chatBoxRef = ref<HTMLElement | null>(null);
 const localVideoRef = ref<HTMLVideoElement | null>(null);
@@ -99,6 +130,7 @@ let localStream: MediaStream | null = null;
 let livekitRoom: null | Room = null;
 let mediaRecorder: MediaRecorder | null = null;
 let recordedChunks: BlobPart[] = [];
+let recordStartedAt = 0;
 let abortCtrl: AbortController | null = null;
 const proctorQueue: Array<{
   detail?: string;
@@ -106,7 +138,38 @@ const proctorQueue: Array<{
   occurredAt: string;
 }> = [];
 let proctorTimer: null | ReturnType<typeof setInterval> = null;
+let observerTimer: null | ReturnType<typeof setInterval> = null;
+let alertPollTimer: null | ReturnType<typeof setInterval> = null;
 let blurTimer: null | ReturnType<typeof setTimeout> = null;
+/** Chrome / Edge 语音识别（Web Speech API） */
+type BrowserSpeechRec = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  start: () => void;
+  stop: () => void;
+  onresult: ((ev: any) => void) | null;
+  onerror: ((ev: any) => void) | null;
+  onend: (() => void) | null;
+};
+let speechRec: BrowserSpeechRec | null = null;
+/** 语音识别累积的最终结果（中间结果另写入 inputText 预览） */
+let voiceFinalBuf = '';
+
+const canStartInterview = computed(
+  () =>
+    !observeOnly.value &&
+    ['CREATED', 'READY'].includes(statusCode.value) &&
+    !streaming.value,
+);
+
+const canAnswer = computed(
+  () =>
+    !observeOnly.value &&
+    mediaReady.value &&
+    !streaming.value &&
+    ['OPENING', 'IN_PROGRESS'].includes(statusCode.value),
+);
 
 function setStatus(code: string, fallback?: string) {
   statusCode.value = code;
@@ -118,13 +181,43 @@ function proctorLabel(type?: string) {
   return PROCTOR_LABEL[type] ?? type;
 }
 
-function formatTime(v?: string) {
-  if (!v) return '-';
-  return String(v).replace('T', ' ').slice(0, 19);
+function proctorDetailText(detail?: string) {
+  if (!detail) return '—';
+  return PROCTOR_DETAIL_LABEL[detail] ?? detail;
 }
 
+function dimensionLabel(key: string) {
+  return DIMENSION_LABEL[key] ?? key;
+}
+
+function formatTime(v?: string) {
+  if (!v) return '-';
+  const s = String(v).trim();
+  // 带 Z / 偏移的 ISO：按北京时间展示（兼容旧 UTC 上报）
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 19);
+    }
+  }
+  return s.replace('T', ' ').slice(0, 19);
+}
+
+/** 上报北京时间（带 +08:00），避免 toISOString() 的 UTC 被后端当本地存 */
 function nowIso() {
-  return new Date().toISOString();
+  const d = new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}:${get('second')}+08:00`;
 }
 
 function pushProctor(eventType: string, detail?: string) {
@@ -142,6 +235,51 @@ async function flushProctor() {
   }
 }
 
+function stopSpeaking() {
+  ttsPaused.value = false;
+  speaking.value = false;
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+    /* ignore */
+  }
+}
+
+function pauseSpeaking() {
+  if (!speaking.value || ttsPaused.value) return;
+  try {
+    window.speechSynthesis?.pause();
+    ttsPaused.value = true;
+  } catch {
+    stopSpeaking();
+  }
+}
+
+function resumeSpeaking() {
+  if (!ttsPaused.value) return;
+  try {
+    window.speechSynthesis?.resume();
+    ttsPaused.value = false;
+  } catch {
+    stopSpeaking();
+  }
+}
+
+function togglePauseSpeech() {
+  if (ttsPaused.value) {
+    resumeSpeaking();
+  } else {
+    pauseSpeaking();
+  }
+}
+
+/** 打断播报并进入作答（语音/发送前调用） */
+function interruptSpeechForAnswer() {
+  if (speaking.value || ttsPaused.value) {
+    stopSpeaking();
+  }
+}
+
 function speakText(text: string) {
   if (
     !text?.trim() ||
@@ -150,20 +288,125 @@ function speakText(text: string) {
   ) {
     return;
   }
-  window.speechSynthesis.cancel();
+  stopVoiceListen(false);
+  stopSpeaking();
   const utter = new SpeechSynthesisUtterance(text);
   utter.lang = 'zh-CN';
   utter.addEventListener('start', () => {
     speaking.value = true;
+    ttsPaused.value = false;
   });
   utter.addEventListener('end', () => {
     speaking.value = false;
+    ttsPaused.value = false;
+    // AI 问完后自动开始听候选人回答（视频面试主路径）
+    if (canAnswer.value && voiceSupported.value) {
+      startVoiceListen(true);
+    }
   });
   utter.addEventListener('error', () => {
     speaking.value = false;
+    ttsPaused.value = false;
   });
   speaking.value = true;
+  ttsPaused.value = false;
   window.speechSynthesis.speak(utter);
+}
+
+function getSpeechRecognitionCtor(): null | (new () => BrowserSpeechRec) {
+  if (typeof window === 'undefined') return null;
+  const w = window as any;
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+function ensureSpeechRec() {
+  if (speechRec) return speechRec;
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) return null;
+  const rec = new Ctor();
+  rec.lang = 'zh-CN';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = (ev: any) => {
+    let interim = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
+      const piece = ev.results[i]?.[0]?.transcript || '';
+      if (ev.results[i]?.isFinal) {
+        voiceFinalBuf = `${voiceFinalBuf}${piece}`.trim();
+      } else {
+        interim += piece;
+      }
+    }
+    inputText.value = `${voiceFinalBuf}${interim ? ` ${interim}` : ''}`.trim();
+  };
+  rec.onerror = (ev: any) => {
+    if (ev.error === 'aborted' || ev.error === 'no-speech') return;
+    voiceListening.value = false;
+    if (ev.error === 'not-allowed') {
+      message.error('请允许麦克风权限以使用语音作答');
+    }
+  };
+  rec.onend = () => {
+    if (voiceListening.value && !streaming.value && !speaking.value) {
+      try {
+        rec.start();
+      } catch {
+        voiceListening.value = false;
+      }
+    } else {
+      voiceListening.value = false;
+    }
+  };
+  speechRec = rec;
+  return rec;
+}
+
+/** @param auto 是否由 AI 播报结束后自动开启 */
+function startVoiceListen(auto = false) {
+  if (observeOnly.value || streaming.value) return;
+  if (!auto) {
+    interruptSpeechForAnswer();
+  } else if (speaking.value || ttsPaused.value) {
+    return;
+  }
+  if (!['OPENING', 'IN_PROGRESS'].includes(statusCode.value)) return;
+  const rec = ensureSpeechRec();
+  if (!rec) {
+    if (!auto) message.warning('当前浏览器不支持语音识别，请改用 Chrome 或手动输入');
+    return;
+  }
+  try {
+    if (!voiceListening.value) {
+      voiceFinalBuf = inputText.value.trim() ? `${inputText.value.trim()} ` : '';
+    }
+    rec.start();
+    voiceListening.value = true;
+    if (!auto) message.success('正在听你回答，说完后点「发送回答」');
+  } catch {
+    // 已开始
+    voiceListening.value = true;
+  }
+}
+
+function stopVoiceListen(clearPreview = false) {
+  voiceListening.value = false;
+  try {
+    speechRec?.stop();
+  } catch {
+    /* ignore */
+  }
+  if (clearPreview) {
+    voiceFinalBuf = '';
+  }
+}
+
+function toggleVoiceListen() {
+  if (voiceListening.value) {
+    stopVoiceListen(false);
+    message.info('已停止语音识别，可继续编辑后发送');
+  } else {
+    startVoiceListen(false);
+  }
 }
 
 async function scrollChat() {
@@ -203,10 +446,10 @@ function watchLocalTracks() {
   if (!localStream) return;
   localStream.getVideoTracks().forEach((track) => {
     track.addEventListener('mute', () =>
-      pushProctor('CAMERA_OFF', 'video muted'),
+      pushProctor('CAMERA_OFF', '摄像头画面被关闭'),
     );
     track.addEventListener('ended', () =>
-      pushProctor('CAMERA_OFF', 'video ended'),
+      pushProctor('CAMERA_OFF', '摄像头画面中断'),
     );
   });
 }
@@ -225,6 +468,7 @@ function startRecorder() {
   mediaRecorder.addEventListener('dataavailable', (ev) => {
     if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
   });
+  recordStartedAt = Date.now();
   mediaRecorder.start(2000);
 }
 
@@ -236,9 +480,12 @@ async function stopAndUploadRecording() {
     recorder.stop();
   });
   if (recordedChunks.length === 0 || !sessionId.value) return;
-  const blob = new Blob(recordedChunks, { type: 'video/webm' });
+  const durationMs = Math.max(0, Date.now() - (recordStartedAt || Date.now()));
+  let blob = new Blob(recordedChunks, { type: 'video/webm' });
+  blob = await stampWebmDuration(blob, durationMs);
   const fd = new FormData();
   fd.append('file', blob, `interview-${sessionId.value}.webm`);
+  fd.append('durationSec', String(Math.max(1, Math.round(durationMs / 1000))));
   try {
     await uploadRecording(sessionId.value, fd);
   } catch {
@@ -281,7 +528,10 @@ async function connectLiveKit(asCandidate: boolean) {
       );
       return;
     }
-    livekitRoom = new Room();
+    livekitRoom = new Room({
+      // Chrome 已限制 unload；离开页用 pagehide / Vue 卸载自行断开
+      disconnectOnPageLeave: false,
+    });
     livekitRoom.on(RoomEvent.TrackSubscribed, (track) => {
       attachRemoteTrack(track);
     });
@@ -342,14 +592,103 @@ async function loadHistory() {
 
 async function loadObserverData() {
   if (!sessionId.value) return;
-  const [events, recs] = await Promise.all([
+  const [session, msgs, events, recs] = await Promise.all([
+    getInterview(sessionId.value).catch(() => null),
+    listMessages(sessionId.value).catch(() => []),
     listProctorEvents(sessionId.value).catch(() => []),
     listRecordings(sessionId.value).catch(() => []),
   ]);
+  if (session) {
+    if (typeof session.amICandidate === 'boolean') {
+      amICandidate.value = session.amICandidate;
+      roleResolved.value = true;
+    }
+    setStatus(session.status || statusCode.value);
+    jobTitle.value = session.jobTitle || jobTitle.value;
+    if (session.status === 'COMPLETED' || session.status === 'DONE') {
+      report.value = await getReport(sessionId.value).catch(() => null);
+    }
+  }
+  // 观察端同步候选人侧已落库的对话（流式过程中也会逐步出现）
+  if (Array.isArray(msgs)) {
+    messages.value = msgs;
+    await scrollChat();
+  }
   const e = events as any;
   proctorEvents.value = Array.isArray(e) ? e : [];
   recordings.value = Array.isArray(recs) ? recs : [];
   await loadPlaybackBlobs(recordings.value);
+  await refreshAlerts(false);
+}
+
+const ALERT_PRESETS = [
+  '请勿切换窗口或离开当前页面',
+  '请正视摄像头，保持面部在画面中',
+  '请勿查阅资料或与他人交谈',
+];
+
+async function refreshAlerts(incremental: boolean) {
+  if (!sessionId.value) return;
+  const afterId = incremental ? lastAlertId.value : undefined;
+  const list = await listInterviewAlerts(sessionId.value, afterId).catch(
+    () => [],
+  );
+  const rows = Array.isArray(list) ? list : [];
+  if (!incremental) {
+    interviewAlerts.value = rows;
+    lastAlertId.value = rows.reduce((m, a) => Math.max(m, a.id || 0), 0);
+    return;
+  }
+  if (!rows.length) return;
+  for (const a of rows) {
+    if (!a?.id) continue;
+    if (!interviewAlerts.value.some((x) => x.id === a.id)) {
+      interviewAlerts.value.push(a);
+    }
+    lastAlertId.value = Math.max(lastAlertId.value, a.id);
+    if (!observeOnly.value) {
+      showCandidateAlert(a);
+    }
+  }
+}
+
+function showCandidateAlert(a: InterviewAlertVO) {
+  activeAlert.value = a;
+  alertVisible.value = true;
+}
+
+async function sendAlert() {
+  const text = alertDraft.value.trim();
+  if (!text) {
+    message.warning('请输入提醒内容');
+    return;
+  }
+  if (!sessionId.value) return;
+  alertSending.value = true;
+  try {
+    const created = await sendInterviewAlert(sessionId.value, text);
+    alertDraft.value = '';
+    if (created?.id) {
+      if (!interviewAlerts.value.some((x) => x.id === created.id)) {
+        interviewAlerts.value.push(created);
+      }
+      lastAlertId.value = Math.max(lastAlertId.value, created.id);
+    }
+    message.success('提醒已发送，求职者将立即看到');
+  } catch (error: any) {
+    message.error(error?.message || '发送失败');
+  } finally {
+    alertSending.value = false;
+  }
+}
+
+function useAlertPreset(text: string) {
+  alertDraft.value = text;
+}
+
+function dismissAlert() {
+  alertVisible.value = false;
+  activeAlert.value = null;
 }
 
 function appendAssistantStreaming(chunk: string) {
@@ -375,8 +714,12 @@ function finalizeAssistant() {
 }
 
 async function startInterview() {
-  if (['CANCELLED', 'COMPLETED', 'DONE'].includes(statusCode.value)) {
-    message.info('本场面试已结束');
+  if (!canStartInterview.value) {
+    if (['OPENING', 'IN_PROGRESS'].includes(statusCode.value)) {
+      message.info('面试已开始，请直接作答');
+    } else if (['CANCELLED', 'COMPLETED', 'DONE'].includes(statusCode.value)) {
+      message.info('本场面试已结束');
+    }
     return;
   }
   if (!mediaReady.value) {
@@ -412,8 +755,13 @@ async function startInterview() {
 }
 
 async function sendAnswer() {
+  interruptSpeechForAnswer();
+  stopVoiceListen(false);
   const content = inputText.value.trim();
-  if (!content) return;
+  if (!content) {
+    message.info('请先口述或输入回答');
+    return;
+  }
   if (!mediaReady.value) {
     message.error('媒体权限未就绪，无法作答');
     return;
@@ -421,6 +769,7 @@ async function sendAnswer() {
   if (streaming.value) return;
   messages.value.push({ content, role: 'user' });
   inputText.value = '';
+  voiceFinalBuf = '';
   await scrollChat();
   streaming.value = true;
   setStatus('IN_PROGRESS', '思考中');
@@ -452,8 +801,24 @@ async function finishInterview() {
     await stopAndUploadRecording();
     report.value = await completeInterview(sessionId.value);
     setStatus('COMPLETED');
-    message.success('报告已生成');
-    if (observeOnly.value) await loadObserverData();
+    if (observeOnly.value) {
+      message.success('报告已生成');
+      await loadObserverData();
+      return;
+    }
+    // 求职者：结束后离开面试间，回到「我的求职」
+    interruptSpeechForAnswer();
+    stopVoiceListen(false);
+    try {
+      livekitRoom?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    livekitRoom = null;
+    localStream?.getTracks().forEach((t) => t.stop());
+    localStream = null;
+    message.success('面试已结束，报告已生成');
+    await router.replace('/hr/recruit-mine');
   } catch (error: any) {
     message.error(error?.message || '结束失败');
   } finally {
@@ -463,7 +828,7 @@ async function finishInterview() {
 
 function onVisibility() {
   if (document.visibilityState === 'hidden') {
-    pushProctor('TAB_HIDDEN', 'page hidden');
+    pushProctor('TAB_HIDDEN', '页面被切换到后台');
   }
 }
 
@@ -471,7 +836,7 @@ function onBlur() {
   if (blurTimer) clearTimeout(blurTimer);
   blurTimer = setTimeout(() => {
     if (document.visibilityState === 'visible') {
-      pushProctor('WINDOW_BLUR', 'window blur');
+      pushProctor('WINDOW_BLUR', '浏览器窗口失去焦点');
     }
   }, 800);
 }
@@ -480,6 +845,14 @@ function onFocus() {
   if (blurTimer) {
     clearTimeout(blurTimer);
     blurTimer = null;
+  }
+}
+
+function onPageHide() {
+  try {
+    livekitRoom?.disconnect();
+  } catch {
+    /* ignore */
   }
 }
 
@@ -492,9 +865,11 @@ onMounted(async () => {
     mediaError.value = '未登录';
     return;
   }
+  voiceSupported.value = !!getSpeechRecognitionCtor();
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('blur', onBlur);
   window.addEventListener('focus', onFocus);
+  window.addEventListener('pagehide', onPageHide);
   proctorTimer = setInterval(() => {
     flushProctor();
   }, 5000);
@@ -511,11 +886,23 @@ onMounted(async () => {
     mediaReady.value = true;
     setStatus(statusCode.value, '观察中');
     await connectLiveKit(false);
+    // 旁听端定时拉取对话/状态，否则候选人开场后这边一直空白
+    observerTimer = setInterval(() => {
+      if (!['COMPLETED', 'DONE', 'CANCELLED'].includes(statusCode.value)) {
+        loadObserverData();
+      }
+    }, 2500);
   } else {
     await ensureMedia();
     if (mediaReady.value) {
       await connectLiveKit(true);
     }
+    await refreshAlerts(false);
+    alertPollTimer = setInterval(() => {
+      if (!['COMPLETED', 'DONE', 'CANCELLED'].includes(statusCode.value)) {
+        refreshAlerts(true);
+      }
+    }, 2500);
   }
 });
 
@@ -525,14 +912,15 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility);
   window.removeEventListener('blur', onBlur);
   window.removeEventListener('focus', onFocus);
+  window.removeEventListener('pagehide', onPageHide);
   if (proctorTimer) clearInterval(proctorTimer);
+  if (observerTimer) clearInterval(observerTimer);
+  if (alertPollTimer) clearInterval(alertPollTimer);
   if (blurTimer) clearTimeout(blurTimer);
+  stopVoiceListen(false);
+  speechRec = null;
   flushProctor();
-  try {
-    window.speechSynthesis?.cancel();
-  } catch {
-    /* ignore */
-  }
+  stopSpeaking();
   if (mediaRecorder && mediaRecorder.state !== 'inactive') {
     try {
       mediaRecorder.stop();
@@ -541,6 +929,7 @@ onBeforeUnmount(() => {
     }
   }
   livekitRoom?.disconnect();
+  livekitRoom = null;
   localStream?.getTracks().forEach((t) => t.stop());
 });
 
@@ -582,6 +971,18 @@ function recordingPlayUrl(r: InterviewRecordingVO): string {
   return '';
 }
 
+function recordingMime(contentType?: string | null, filePath?: string | null) {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.startsWith('video/')) return ct.split(';')[0]!.trim();
+  if ((filePath || '').toLowerCase().endsWith('.webm') || ct.includes('webm')) {
+    return 'video/webm';
+  }
+  if ((filePath || '').toLowerCase().endsWith('.mp4') || ct.includes('mp4')) {
+    return 'video/mp4';
+  }
+  return 'video/webm';
+}
+
 async function loadPlaybackBlobs(list: InterviewRecordingVO[]) {
   revokePlaybackUrls();
   const token = accessStore.accessToken;
@@ -600,8 +1001,13 @@ async function loadPlaybackBlobs(list: InterviewRecordingVO[]) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) continue;
-      const blob = await res.blob();
-      next[r.id] = URL.createObjectURL(blob);
+      const buf = await res.arrayBuffer();
+      const head = new TextDecoder().decode(buf.slice(0, 32)).trimStart();
+      if (head.startsWith('{') || head.startsWith('[')) continue;
+      const mime =
+        recordingMime(res.headers.get('content-type'), r.filePath) ||
+        recordingMime(r.contentType, r.filePath);
+      next[r.id] = URL.createObjectURL(new Blob([buf], { type: mime }));
     } catch {
       /* ignore single file */
     }
@@ -611,11 +1017,12 @@ async function loadPlaybackBlobs(list: InterviewRecordingVO[]) {
 
 function dimensionEntries(
   dims: unknown,
-): Array<{ key: string; value: string }> {
+): Array<{ key: string; label: string; value: string }> {
   if (!dims || typeof dims !== 'object') return [];
   return Object.entries(dims as Record<string, unknown>).map(
     ([key, value]) => ({
       key,
+      label: dimensionLabel(key),
       value: String(value ?? '-'),
     }),
   );
@@ -650,13 +1057,23 @@ const reportDimensions = computed(() =>
             </div>
             <p class="ir-ai-caption">
               {{
-                speaking
-                  ? 'AI 正在提问…'
-                  : observeOnly
-                    ? '数字面试官待命'
-                    : '数字面试官'
+                speaking && ttsPaused
+                  ? '播报已暂停，可直接作答'
+                  : speaking
+                    ? 'AI 正在提问…可暂停后作答'
+                    : observeOnly
+                      ? '数字面试官待命'
+                      : '数字面试官'
               }}
             </p>
+            <button
+              v-if="!observeOnly && (speaking || ttsPaused)"
+              class="ir-tts-toggle"
+              type="button"
+              @click="togglePauseSpeech"
+            >
+              {{ ttsPaused ? '继续播报' : '暂停播报' }}
+            </button>
           </div>
 
           <div v-if="!observeOnly" class="ir-camera">
@@ -702,7 +1119,7 @@ const reportDimensions = computed(() =>
                 {{
                   observeOnly
                     ? '等待候选人开始面试'
-                    : '点击下方「开始面试」开启对话'
+                    : '点击「开始面试」；之后可口述回答，无需打字'
                 }}
               </p>
             </div>
@@ -725,28 +1142,59 @@ const reportDimensions = computed(() =>
               :disabled="!mediaReady || streaming"
               :rows="3"
               class="ir-input"
-              placeholder="输入你的回答，Enter 发送"
+              :placeholder="
+                speaking || ttsPaused
+                  ? '可点「暂停播报」或直接发送回答（会自动打断语音）'
+                  : voiceListening
+                    ? '正在听你说…说完后点「发送回答」'
+                    : '可直接口述回答（AI 问完会自动听），也可打字后发送'
+              "
               @press-enter.exact.prevent="sendAnswer"
             />
+            <p v-if="speaking && !ttsPaused" class="ir-voice-hint">
+              🔊 AI 播报中 — 可暂停后作答，或直接发送回答
+            </p>
+            <p v-else-if="ttsPaused" class="ir-voice-hint">
+              ⏸ 播报已暂停，可语音或打字作答
+            </p>
+            <p v-else-if="voiceListening" class="ir-voice-hint">🎤 语音识别中…</p>
             <div class="ir-actions">
               <Button
-                :disabled="
-                  !mediaReady ||
-                  streaming ||
-                  ['COMPLETED', 'DONE', 'CANCELLED'].includes(statusCode)
-                "
+                v-if="canStartInterview"
+                :disabled="!mediaReady || streaming"
                 type="primary"
                 @click="startInterview"
               >
                 开始面试
               </Button>
               <Button
-                :disabled="
-                  !mediaReady ||
-                  streaming ||
-                  !inputText.trim() ||
-                  ['COMPLETED', 'DONE', 'CANCELLED'].includes(statusCode)
+                v-else-if="
+                  !observeOnly &&
+                  ['OPENING', 'IN_PROGRESS'].includes(statusCode)
                 "
+                disabled
+              >
+                面试进行中
+              </Button>
+              <Button
+                v-if="!observeOnly && (speaking || ttsPaused)"
+                @click="togglePauseSpeech"
+              >
+                {{ ttsPaused ? '继续播报' : '暂停播报' }}
+              </Button>
+              <Button
+                v-if="voiceSupported && !canStartInterview"
+                :disabled="!canAnswer"
+                :type="voiceListening ? 'primary' : 'default'"
+                @click="toggleVoiceListen"
+              >
+                {{ voiceListening ? '停止听取' : '语音作答' }}
+              </Button>
+              <Button
+                :disabled="
+                  !canAnswer || !inputText.trim()
+                "
+                type="primary"
                 @click="sendAnswer"
               >
                 发送回答
@@ -759,7 +1207,7 @@ const reportDimensions = computed(() =>
                 danger
                 @click="finishInterview"
               >
-                结束并生成报告
+                结束面试并生成报告
               </Button>
             </div>
           </div>
@@ -769,6 +1217,47 @@ const reportDimensions = computed(() =>
                 结束并生成报告
               </Button>
               <Button @click="loadObserverData">刷新监控数据</Button>
+            </div>
+            <div class="ir-alert-box">
+              <div class="ir-section-title">监考提醒</div>
+              <p class="ir-muted ir-alert-hint">
+                发现作弊嫌疑时可自定义内容，求职者会立即弹窗看到
+              </p>
+              <div class="ir-alert-presets">
+                <button
+                  v-for="p in ALERT_PRESETS"
+                  :key="p"
+                  class="ir-preset"
+                  type="button"
+                  @click="useAlertPreset(p)"
+                >
+                  {{ p }}
+                </button>
+              </div>
+              <Textarea
+                v-model:value="alertDraft"
+                :auto-size="{ minRows: 2, maxRows: 4 }"
+                :maxlength="500"
+                placeholder="输入提醒内容，例如：请勿离开面试页面"
+                show-count
+              />
+              <div class="ir-alert-send">
+                <Button
+                  :disabled="!alertDraft.trim()"
+                  :loading="alertSending"
+                  type="primary"
+                  danger
+                  @click="sendAlert"
+                >
+                  发送提醒给求职者
+                </Button>
+              </div>
+              <ul v-if="interviewAlerts.length" class="ir-alert-sent">
+                <li v-for="a in interviewAlerts" :key="a.id">
+                  <span class="ir-tl-time">{{ formatTime(a.createdAt) }}</span>
+                  <span>{{ a.content }}</span>
+                </li>
+              </ul>
             </div>
           </div>
 
@@ -781,7 +1270,7 @@ const reportDimensions = computed(() =>
               </div>
               <div class="ir-dims">
                 <div v-for="d in reportDimensions" :key="d.key" class="ir-dim">
-                  <span>{{ d.key }}</span>
+                  <span>{{ d.label }}</span>
                   <strong>{{ d.value }}</strong>
                 </div>
                 <div v-if="!reportDimensions.length" class="ir-muted">
@@ -814,7 +1303,9 @@ const reportDimensions = computed(() =>
               >
                 <span class="ir-tl-type">{{ proctorLabel(ev.eventType) }}</span>
                 <span class="ir-tl-time">{{ formatTime(ev.occurredAt) }}</span>
-                <span class="ir-tl-detail">{{ ev.detail || '—' }}</span>
+                <span class="ir-tl-detail">{{
+                  proctorDetailText(ev.detail)
+                }}</span>
               </li>
             </ul>
 
@@ -827,12 +1318,29 @@ const reportDimensions = computed(() =>
                 :src="recordingPlayUrl(r)"
                 class="ir-playback"
                 controls
+                preload="metadata"
+                @loadedmetadata="ensureVideoDuration"
               ></video>
             </div>
           </div>
         </section>
       </div>
     </div>
+
+    <Modal
+      v-model:open="alertVisible"
+      :closable="false"
+      :keyboard="false"
+      :mask-closable="false"
+      ok-text="我已知晓"
+      title="监考提醒"
+      :cancel-button-props="{ style: { display: 'none' } }"
+      @ok="dismissAlert"
+    >
+      <p class="ir-alert-modal-body">
+        {{ activeAlert?.content || '请遵守面试纪律，保持专注。' }}
+      </p>
+    </Modal>
   </Page>
 </template>
 
@@ -1025,6 +1533,25 @@ const reportDimensions = computed(() =>
   color: rgb(237 243 245 / 82%);
 }
 
+.ir-tts-toggle {
+  position: relative;
+  z-index: 1;
+  margin-top: 10px;
+  padding: 6px 14px;
+  border: 1px solid rgb(255 255 255 / 35%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 12%);
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ir-tts-toggle:hover {
+  background: rgb(255 255 255 / 22%);
+}
+
 .ir-camera {
   position: relative;
   background: #0f1720;
@@ -1171,10 +1698,78 @@ const reportDimensions = computed(() =>
   padding-top: 4px;
 }
 
+.ir-alert-box {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.ir-alert-hint {
+  margin: 0 0 10px;
+  font-size: 0.85rem;
+}
+
+.ir-alert-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ir-preset {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.ir-preset:hover {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.ir-alert-send {
+  margin-top: 10px;
+}
+
+.ir-alert-sent {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ir-alert-sent li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--line);
+  font-size: 0.88rem;
+}
+
+.ir-alert-modal-body {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.7;
+  color: #7c2d12;
+  font-weight: 600;
+}
+
 .ir-input :deep(textarea) {
   font-family: inherit;
   border-color: var(--line) !important;
   border-radius: 0 !important;
+}
+
+.ir-voice-hint {
+  margin: 0;
+  color: #0f766e;
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
 .ir-actions {

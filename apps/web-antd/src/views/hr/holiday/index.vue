@@ -18,6 +18,7 @@ import {
   Select,
   Space,
   Table,
+  Tag,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
@@ -27,10 +28,18 @@ import {
   getHolidays,
   updateHoliday,
 } from '#/api/hr/holiday';
+import {
+  HOLIDAY_TYPE_COLOR,
+  HOLIDAY_TYPE_MAP,
+  mapLabel,
+  statusTagColor,
+} from '#/views/hr/constants';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 const year = ref(dayjs().year());
 const loading = ref(false);
 const list = ref<HolidayVO[]>([]);
+const pagination = reactive({ current: 1, pageSize: 10, total: 0 });
 const open = ref(false);
 const editingId = ref<null | number>(null);
 const form = reactive({
@@ -51,6 +60,8 @@ async function load() {
   loading.value = true;
   try {
     list.value = await getHolidays(year.value);
+    pagination.total = list.value.length;
+    pagination.current = 1;
   } finally {
     loading.value = false;
   }
@@ -112,10 +123,23 @@ onMounted(load);
       :columns="columns"
       :data-source="list"
       :loading="loading"
+      :pagination="
+        hrTablePagination(pagination, {
+          onChange: (page: number, pageSize: number) => {
+            pagination.current = page;
+            pagination.pageSize = pageSize;
+          },
+        })
+      "
       row-key="id"
     >
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'action'">
+        <template v-if="column.dataIndex === 'holidayType'">
+          <Tag :color="statusTagColor(HOLIDAY_TYPE_COLOR, record.holidayType)">
+            {{ mapLabel(HOLIDAY_TYPE_MAP, record.holidayType) }}
+          </Tag>
+        </template>
+        <template v-else-if="column.key === 'action'">
           <Space>
             <Button
               size="small"

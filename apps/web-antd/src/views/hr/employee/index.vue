@@ -1,7 +1,12 @@
 <script lang="ts" setup>
 import type { TablePaginationConfig } from 'ant-design-vue/es/table';
 
-import type { DepartmentVO, EmployeeVO, PositionVO } from '#/api/hr';
+import type {
+  DepartmentVO,
+  EmployeeUpdateParams,
+  EmployeeVO,
+  PositionVO,
+} from '#/api/hr';
 
 import { computed, onMounted, reactive, ref } from 'vue';
 
@@ -30,6 +35,7 @@ import {
   deleteEmployee,
   downloadEmployeeImportTemplate,
   exportEmployeesExcel,
+  fetchAllEmployees,
   getDepartmentTree,
   getEmployees,
   getPositionsByDept,
@@ -43,6 +49,8 @@ import {
   EMPLOYMENT_TYPE_MAP,
   flattenDepartmentOptions,
   GENDER_MAP,
+  EMPLOYEE_STATUS_COLOR,
+  statusTagColor,
 } from '#/views/hr/constants';
 import {
   hasAnyRole,
@@ -50,12 +58,20 @@ import {
   ROLE_NAME_MAP,
   useHrAccess,
 } from '#/views/hr/roles';
-import { asSelectNumber, onTablePageChange } from '#/views/hr/table-utils';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
+import {
+  asSelectNumber,
+  hrTablePagination,
+  onTablePageChange,
+} from '#/views/hr/table-utils';
+import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
 
 const userStore = useUserStore();
 const { canFeat } = useHrAccess();
+const { checkedCount, checkedKeys, clearChecked, rowSelection } =
+  useHrTableSelection();
 /** 仅超级管理员可在编辑时重置登录密码 */
 const canResetPassword = computed(() =>
   hasAnyRole(userStore.userInfo?.roles, [HR_ROLE.SUPER_ADMIN]),
@@ -65,6 +81,16 @@ const canChangeRole = computed(() =>
   hasAnyRole(userStore.userInfo?.roles, [
     HR_ROLE.SUPER_ADMIN,
     HR_ROLE.HR_ADMIN,
+  ]),
+);
+/** 人事或超级管理员可修改登录用户名 */
+const canChangeUsername = computed(() =>
+  hasAnyRole(userStore.userInfo?.roles, [
+    HR_ROLE.SUPER_ADMIN,
+    HR_ROLE.HR_ADMIN,
+    HR_ROLE.HR_SSC,
+    HR_ROLE.HR_COMP,
+    HR_ROLE.HR_ER,
   ]),
 );
 const canRunProbationRemind = computed(() => canFeat('feat.org.manage'));
@@ -84,6 +110,7 @@ const loading = ref(false);
 const list = ref<EmployeeVO[]>([]);
 const deptTree = ref<DepartmentVO[]>([]);
 const positions = ref<PositionVO[]>([]);
+const staffList = ref<EmployeeVO[]>([]);
 const modalOpen = ref(false);
 const editing = ref<EmployeeVO | null>(null);
 const editingAvatar = ref('');
@@ -104,6 +131,7 @@ const formState = reactive({
   employmentType: 1,
   gender: 1,
   hireDate: undefined as dayjs.Dayjs | undefined,
+  managerEmployeeId: undefined as number | undefined,
   name: '',
   password: '',
   phone: '',
@@ -116,6 +144,7 @@ const formState = reactive({
 const assignableRoles = [
   HR_ROLE.EMPLOYEE,
   HR_ROLE.DEPT_MANAGER,
+  HR_ROLE.INTERVIEWER,
   HR_ROLE.HR_SSC,
   HR_ROLE.HR_COMP,
   HR_ROLE.HR_ER,
@@ -131,12 +160,12 @@ const roleOptions = computed(() =>
 
 const deptOptions = computed(() => flattenDepartmentOptions(deptTree.value));
 
-const statusOptions = Object.entries(EMPLOYEE_STATUS_MAP).map(
-  ([val, label]) => ({
+const statusOptions = Object.entries(EMPLOYEE_STATUS_MAP)
+  .filter(([val]) => Number(val) !== 4)
+  .map(([value, label]) => ({
     label,
-    value: Number(val),
-  }),
-);
+    value: Number(value),
+  }));
 
 const positionOptions = computed(() =>
   positions.value.map((p) => ({
@@ -145,12 +174,25 @@ const positionOptions = computed(() =>
   })),
 );
 
+const managerOptions = computed(() =>
+  staffList.value
+    .filter(
+      (emp) =>
+        emp.id !== editing.value?.id && emp.status !== 3 && emp.status !== 4,
+    )
+    .map((emp) => ({
+      label: `${emp.name}（${emp.empNo}${emp.deptName ? ` · ${emp.deptName}` : ''}）`,
+      value: emp.id,
+    })),
+);
+
 const columns = [
   { dataIndex: 'avatar', key: 'avatar', title: '头像', width: 72 },
   { dataIndex: 'empNo', key: 'empNo', title: '工号', width: 120 },
   { dataIndex: 'name', key: 'name', title: '姓名', width: 100 },
   { dataIndex: 'deptName', key: 'deptName', title: '部门' },
   { dataIndex: 'positionName', key: 'positionName', title: '岗位' },
+  { dataIndex: 'managerName', key: 'managerName', title: '直属上级', width: 120 },
   { dataIndex: 'roleCode', key: 'roleCode', title: '角色', width: 110 },
   { dataIndex: 'gender', key: 'gender', title: '性别', width: 70 },
   { dataIndex: 'phone', key: 'phone', title: '手机号', width: 130 },
@@ -160,6 +202,10 @@ const columns = [
 
 async function loadDepts() {
   deptTree.value = await getDepartmentTree();
+}
+
+async function loadStaff() {
+  staffList.value = await fetchAllEmployees();
 }
 
 async function loadPositions(deptId?: number) {
@@ -197,7 +243,7 @@ function handleTableChange(pag: TablePaginationConfig) {
   );
 }
 
-function openCreate() {
+async function openCreate() {
   editing.value = null;
   editingAvatar.value = '';
   Object.assign(formState, {
@@ -207,6 +253,7 @@ function openCreate() {
     employmentType: 1,
     gender: 1,
     hireDate: dayjs(),
+    managerEmployeeId: undefined,
     name: '',
     password: '',
     phone: '',
@@ -217,6 +264,7 @@ function openCreate() {
   });
   positions.value = [];
   modalOpen.value = true;
+  await loadStaff();
 }
 
 async function openEdit(record: EmployeeVO) {
@@ -230,14 +278,17 @@ async function openEdit(record: EmployeeVO) {
     employmentType: record.employmentType ?? 1,
     gender: record.gender ?? 1,
     hireDate: record.hireDate ? dayjs(record.hireDate) : dayjs(),
+    managerEmployeeId: record.managerEmployeeId,
     name: record.name,
     password: '',
     phone: record.phone ?? '',
+    username: record.username ?? '',
     positionId: record.positionId,
     roleCode: record.roleCode || HR_ROLE.EMPLOYEE,
     status: record.status ?? 1,
   });
   modalOpen.value = true;
+  await loadStaff();
 }
 
 async function onDeptChange(value: unknown) {
@@ -276,13 +327,14 @@ async function handleSubmit() {
     gender: formState.gender,
     hireDate: formState.hireDate.format('YYYY-MM-DD'),
     name: formState.name,
+    managerEmployeeId: formState.managerEmployeeId ?? null,
     phone: formState.phone || undefined,
     positionId: formState.positionId,
     status: formState.status,
   };
   try {
     if (editing.value) {
-      const updatePayload = {
+      const updatePayload: EmployeeUpdateParams = {
         ...payload,
         ...(canResetPassword.value && formState.password
           ? { password: formState.password }
@@ -299,11 +351,33 @@ async function handleSubmit() {
         message.warning('密码至少 6 位');
         return;
       }
+      const loginName = formState.username.trim();
+      if (canChangeUsername.value) {
+        if (!loginName) {
+          message.warning('请填写登录用户名');
+          return;
+        }
+        if (/\s/.test(loginName)) {
+          message.warning('登录用户名不能包含空格');
+          return;
+        }
+        if (loginName === formState.empNo) {
+          message.warning('登录用户名不能与工号相同');
+          return;
+        }
+        updatePayload.username = loginName;
+      }
       await updateEmployee(editing.value.id, updatePayload);
+      const usernameChanged =
+        canChangeUsername.value && loginName !== (editing.value.username ?? '');
       message.success(
-        canResetPassword.value && formState.password
-          ? '更新成功，登录密码已重置'
-          : '更新成功',
+        [
+          '更新成功',
+          canResetPassword.value && formState.password ? '登录密码已重置' : '',
+          usernameChanged ? '请使用新的登录用户名进入系统' : '',
+        ]
+          .filter(Boolean)
+          .join('，'),
       );
     } else {
       await createEmployee({
@@ -317,8 +391,21 @@ async function handleSubmit() {
     modalOpen.value = false;
     await loadData();
   } catch {
-    // handled
+    // 已由拦截器处理
   }
+}
+
+function batchDelete() {
+  confirmBatchAction({
+    title: '批量删除员工',
+    content: `确认删除选中的 ${checkedCount.value} 名员工？`,
+    ids: toCheckedIds(checkedKeys.value),
+    run: (id) => deleteEmployee(id),
+    onDone: async () => {
+      clearChecked();
+      await loadData();
+    },
+  });
 }
 
 async function handleDelete(record: EmployeeVO) {
@@ -341,7 +428,7 @@ async function handleProbationRemind() {
     const result = await runProbationRemind();
     message.success(`试用期提醒已执行，新发送 ${result?.sent ?? 0} 条站内信`);
   } catch {
-    // handled
+    // 已由拦截器处理
   } finally {
     remindLoading.value = false;
   }
@@ -359,7 +446,7 @@ async function handleExport() {
     downloadFileFromBlob({ fileName: '员工花名册.xlsx', source: blob });
     message.success('导出成功');
   } catch {
-    // handled
+    // 已由拦截器处理
   } finally {
     exportLoading.value = false;
   }
@@ -440,6 +527,14 @@ onMounted(async () => {
         查询
       </Button>
       <Button v-if="canManage" @click="openCreate">新增员工</Button>
+      <Button
+        v-if="canManage"
+        danger
+        :disabled="checkedCount === 0"
+        @click="batchDelete"
+      >
+        批量删除
+      </Button>
       <Button v-if="canExport" :loading="exportLoading" @click="handleExport">
         导出 Excel
       </Button>
@@ -465,14 +560,19 @@ onMounted(async () => {
       >
         执行试用期提醒
       </Button>
+      <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+      <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
+        取消选择
+      </Button>
     </div>
 
     <Table
       :columns="columns"
       :data-source="list"
       :loading="loading"
-      :pagination="pagination"
-      :scroll="{ x: 1000 }"
+      :pagination="hrTablePagination(pagination)"
+      :row-selection="rowSelection"
+      :scroll="{ x: 1120 }"
       row-key="id"
       @change="handleTableChange"
     >
@@ -486,6 +586,9 @@ onMounted(async () => {
           />
           <span v-else class="text-gray-400">-</span>
         </template>
+        <template v-else-if="column.key === 'managerName'">
+          {{ record.managerName || '未指定' }}
+        </template>
         <template v-else-if="column.key === 'roleCode'">
           {{ ROLE_NAME_MAP[record.roleCode] || record.roleCode || '-' }}
         </template>
@@ -493,15 +596,7 @@ onMounted(async () => {
           {{ GENDER_MAP[record.gender] ?? '-' }}
         </template>
         <template v-else-if="column.key === 'status'">
-          <Tag
-            :color="
-              record.status === 3
-                ? 'default'
-                : record.status === 2
-                  ? 'orange'
-                  : 'blue'
-            "
-          >
+          <Tag :color="statusTagColor(EMPLOYEE_STATUS_COLOR, record.status)">
             {{ EMPLOYEE_STATUS_MAP[record.status] ?? record.status }}
           </Tag>
         </template>
@@ -573,7 +668,19 @@ onMounted(async () => {
               />
             </Form.Item>
           </template>
-          <Form.Item v-else-if="canResetPassword" label="重置登录密码">
+          <Form.Item v-if="editing" label="登录用户名" required>
+            <Input
+              v-model:value="formState.username"
+              autocomplete="off"
+              :disabled="!canChangeUsername || !editing.username"
+              :placeholder="
+                editing.username
+                  ? '用于系统登录，不要用工号'
+                  : '该员工未关联登录账号'
+              "
+            />
+          </Form.Item>
+          <Form.Item v-if="editing && canResetPassword" label="重置登录密码">
             <Input.Password
               v-model:value="formState.password"
               autocomplete="new-password"
@@ -599,6 +706,17 @@ onMounted(async () => {
               popup-class-name="hr-filter-select-dropdown"
               show-search
               @change="onDeptChange"
+            />
+          </Form.Item>
+          <Form.Item label="直属上级">
+            <Select
+              v-model:value="formState.managerEmployeeId"
+              allow-clear
+              class="w-full"
+              option-filter-prop="label"
+              :options="managerOptions"
+              placeholder="不填则由部门负责人审批"
+              show-search
             />
           </Form.Item>
           <Form.Item label="岗位" required>
@@ -640,11 +758,11 @@ onMounted(async () => {
           <Form.Item label="状态">
             <Select v-model:value="formState.status">
               <Select.Option
-                v-for="(label, val) in EMPLOYEE_STATUS_MAP"
-                :key="val"
-                :value="Number(val)"
+                v-for="opt in statusOptions"
+                :key="opt.value"
+                :value="opt.value"
               >
-                {{ label }}
+                {{ opt.label }}
               </Select.Option>
             </Select>
           </Form.Item>

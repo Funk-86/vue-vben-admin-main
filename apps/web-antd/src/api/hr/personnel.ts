@@ -34,6 +34,8 @@ export interface PersonnelChangeVO {
   toPositionName?: string;
   fromRoleCode?: string;
   toRoleCode?: string;
+  cancellableByMe?: boolean;
+  actionableByMe?: boolean;
 }
 
 export async function getPersonnelChanges(

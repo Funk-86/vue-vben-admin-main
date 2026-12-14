@@ -1,6 +1,7 @@
 import type { UserInfo } from '@vben/types';
 
 import { fetchUserInfoApi } from '#/api/core/auth';
+import { resolveHomePath } from '#/views/hr/roles';
 
 const USER_INFO_KEY = 'hr_user_info';
 
@@ -34,12 +35,13 @@ function buildUserInfo(
   cached: null | UserInfo,
 ): UserInfo {
   const displayName = remote.realName || remote.username;
+  const roles = remote.roles ?? [];
   return {
     avatar: remote.avatar ?? cached?.avatar ?? '',
-    desc: remote.roles?.join(', ') ?? '',
-    homePath: cached?.homePath ?? '/workspace',
+    desc: roles.join(', '),
+    homePath: resolveHomePath(roles),
     realName: displayName,
-    roles: remote.roles ?? [],
+    roles,
     token: cached?.token ?? '',
     userId: remote.username,
     username: remote.username,

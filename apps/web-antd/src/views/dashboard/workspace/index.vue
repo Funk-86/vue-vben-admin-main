@@ -266,7 +266,7 @@ onMounted(loadStats);
       :avatar="userStore.userInfo?.avatar || preferences.app.defaultAvatar"
     >
       <template #title>
-        {{ greeting }}，{{ userStore.userInfo?.realName || '用户' }}，欢迎使用智汇人事管理系统
+        {{ greeting }}，{{ userStore.userInfo?.realName || '用户' }}，欢迎使用人和云枢企业人事协同管理系统
       </template>
       <template #description>
         <span v-if="roleLabels">当前角色：{{ roleLabels }}</span>

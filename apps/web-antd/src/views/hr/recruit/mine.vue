@@ -30,6 +30,7 @@ import {
   JOB_STATUS_COLOR,
   jobStatusLabel,
 } from '#/views/hr/recruit/status';
+import { hrTablePagination } from '#/views/hr/table-utils';
 
 defineOptions({ name: 'HrRecruitMine' });
 
@@ -215,15 +216,21 @@ onMounted(async () => {
       :columns="jobColumns"
       :data-source="jobs"
       :loading="jobsLoading"
-      :pagination="{
-        current: jobQuery.pageNum,
-        pageSize: jobQuery.pageSize,
-        total: jobTotal,
-        onChange: (p: number, ps: number) => {
-          jobQuery.pageNum = p;
-          jobQuery.pageSize = ps;
-        },
-      }"
+      :pagination="
+        hrTablePagination(
+          {
+            current: jobQuery.pageNum,
+            pageSize: jobQuery.pageSize,
+            total: jobTotal,
+          },
+          {
+            onChange: (p: number, ps: number) => {
+              jobQuery.pageNum = p;
+              jobQuery.pageSize = ps;
+            },
+          },
+        )
+      "
       row-key="id"
     >
       <template #bodyCell="{ column, record }">
@@ -261,15 +268,21 @@ onMounted(async () => {
       :columns="appColumns"
       :data-source="applications"
       :loading="appsLoading"
-      :pagination="{
-        current: appQuery.pageNum,
-        pageSize: appQuery.pageSize,
-        total: appTotal,
-        onChange: (p: number, ps: number) => {
-          appQuery.pageNum = p;
-          appQuery.pageSize = ps;
-        },
-      }"
+      :pagination="
+        hrTablePagination(
+          {
+            current: appQuery.pageNum,
+            pageSize: appQuery.pageSize,
+            total: appTotal,
+          },
+          {
+            onChange: (p: number, ps: number) => {
+              appQuery.pageNum = p;
+              appQuery.pageSize = ps;
+            },
+          },
+        )
+      "
       row-key="id"
     >
       <template #bodyCell="{ column, record }">
@@ -292,13 +305,14 @@ onMounted(async () => {
             size="small"
             type="link"
             @click="
-              openApply(
-                jobs.find((j) => j.id === record.jobPostId) || {
-                  id: record.jobPostId,
-                  title: record.jobTitle || '',
-                  status: 'OPEN',
-                },
-              )
+              (() => {
+                const job = jobs.find((j) => j.id === record.jobPostId);
+                if (!job || job.status !== 'OPEN') {
+                  message.warning('岗位已关闭或不可投递');
+                  return;
+                }
+                openApply(job);
+              })()
             "
           >
             再次投递
