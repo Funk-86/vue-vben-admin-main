@@ -21,7 +21,7 @@ const router = useRouter();
 const loading = ref(false);
 const list = ref<NotificationVO[]>([]);
 const pagination = reactive({ current: 1, pageSize: 10, total: 0 });
-const onlyUnread = ref<boolean | undefined>(undefined);
+const onlyUnread = ref<'unread' | undefined>();
 
 const detailOpen = ref(false);
 const detail = ref<NotificationVO | null>(null);
@@ -49,7 +49,7 @@ async function loadData(page?: { current: number; pageSize: number }) {
   loading.value = true;
   try {
     const result = await getNotifications({
-      onlyUnread: onlyUnread.value,
+      onlyUnread: onlyUnread.value === 'unread' || undefined,
       pageNum: pagination.current,
       pageSize: pagination.pageSize,
     });
@@ -127,7 +127,7 @@ onMounted(() => {
         allow-clear
         class="w-32"
         placeholder="全部消息"
-        :options="[{ label: '仅未读', value: true }]"
+        :options="[{ label: '仅未读', value: 'unread' }]"
         @change="onFilterChange"
       />
       <Button @click="markAllRead">全部标为已读</Button>

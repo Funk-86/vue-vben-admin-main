@@ -6,25 +6,25 @@ import type {
   InterviewReportVO,
   ProctorEventVO,
 } from '#/api/hr/interview';
+import type { RecordingTransport } from '#/utils/hr/recording-upload';
 
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  watch,
-} from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  useRoute,
+  useRouter,
+} from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Button, Modal, message, Textarea } from 'ant-design-vue';
+import { Button, message, Modal, Textarea } from 'ant-design-vue';
 import { Room, RoomEvent, Track } from 'livekit-client';
 
 import {
   completeInterview,
+  finishRecordingUpload,
   getInterview,
   getReport,
   getToken,
@@ -36,12 +36,11 @@ import {
   reportProctorEvents,
   sendInterviewAlert,
   sendInterviewMessage,
-  uploadRecording,
+  uploadRecordingPart,
 } from '#/api/hr/interview';
-import {
-  ensureVideoDuration,
-  stampWebmDuration,
-} from '#/utils/hr/fix-webm-duration';
+import { ensureVideoDuration } from '#/utils/hr/fix-webm-duration';
+import { recordingStore } from '#/utils/hr/recording-cache';
+import { RecordingUpload } from '#/utils/hr/recording-upload';
 import { hasAnyRole, HR_ROLE } from '#/views/hr/roles';
 
 defineOptions({ name: 'HrInterviewRoom' });
@@ -129,8 +128,22 @@ const remoteConnected = ref(false);
 let localStream: MediaStream | null = null;
 let livekitRoom: null | Room = null;
 let mediaRecorder: MediaRecorder | null = null;
-let recordedChunks: BlobPart[] = [];
-let recordStartedAt = 0;
+const uploadNotice = ref('');
+const recovering = ref(false);
+const recoveryFailed = ref(false);
+const finishingStarted = ref(false);
+const recordingSaved = ref(false);
+const emptyRecording = ref(false);
+const finishLabel = computed(() => {
+  if (completing.value)
+    return recordingSaved.value ? '正在生成报告' : '正在保存录像';
+  if (emptyRecording.value) return '重新录制';
+  if (recordingSaved.value) return '重试生成报告';
+  return finishingStarted.value ? '重试上传' : '结束面试并生成报告';
+});
+let candidateId: number | undefined;
+let transfer: RecordingUpload | undefined;
+let disposed = false;
 let abortCtrl: AbortController | null = null;
 const proctorQueue: Array<{
   detail?: string;
@@ -142,15 +155,12 @@ let observerTimer: null | ReturnType<typeof setInterval> = null;
 let alertPollTimer: null | ReturnType<typeof setInterval> = null;
 let blurTimer: null | ReturnType<typeof setTimeout> = null;
 /** Chrome / Edge 语音识别（Web Speech API） */
-type BrowserSpeechRec = {
+type BrowserSpeechRec = EventTarget & {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
   start: () => void;
   stop: () => void;
-  onresult: ((ev: any) => void) | null;
-  onerror: ((ev: any) => void) | null;
-  onend: (() => void) | null;
 };
 let speechRec: BrowserSpeechRec | null = null;
 /** 语音识别累积的最终结果（中间结果另写入 inputText 预览） */
@@ -159,6 +169,7 @@ let voiceFinalBuf = '';
 const canStartInterview = computed(
   () =>
     !observeOnly.value &&
+    !finishingStarted.value &&
     ['CREATED', 'READY'].includes(statusCode.value) &&
     !streaming.value,
 );
@@ -167,8 +178,9 @@ const canAnswer = computed(
   () =>
     !observeOnly.value &&
     mediaReady.value &&
+    !finishingStarted.value &&
     !streaming.value &&
-    ['OPENING', 'IN_PROGRESS'].includes(statusCode.value),
+    ['IN_PROGRESS', 'OPENING'].includes(statusCode.value),
 );
 
 function setStatus(code: string, fallback?: string) {
@@ -197,7 +209,9 @@ function formatTime(v?: string) {
   if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
     const d = new Date(s);
     if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 19);
+      return d
+        .toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
+        .slice(0, 19);
     }
   }
   return s.replace('T', ' ').slice(0, 19);
@@ -216,7 +230,8 @@ function nowIso() {
     second: '2-digit',
     hour12: false,
   }).formatToParts(d);
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  const get = (type: string) =>
+    parts.find((p) => p.type === type)?.value ?? '00';
   return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}:${get('second')}+08:00`;
 }
 
@@ -313,7 +328,7 @@ function speakText(text: string) {
   window.speechSynthesis.speak(utter);
 }
 
-function getSpeechRecognitionCtor(): null | (new () => BrowserSpeechRec) {
+function getSpeechRecognitionCtor(): (new () => BrowserSpeechRec) | null {
   if (typeof window === 'undefined') return null;
   const w = window as any;
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
@@ -327,7 +342,7 @@ function ensureSpeechRec() {
   rec.lang = 'zh-CN';
   rec.continuous = true;
   rec.interimResults = true;
-  rec.onresult = (ev: any) => {
+  rec.addEventListener('result', (ev: any) => {
     let interim = '';
     for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
       const piece = ev.results[i]?.[0]?.transcript || '';
@@ -338,15 +353,15 @@ function ensureSpeechRec() {
       }
     }
     inputText.value = `${voiceFinalBuf}${interim ? ` ${interim}` : ''}`.trim();
-  };
-  rec.onerror = (ev: any) => {
+  });
+  rec.addEventListener('error', (ev: any) => {
     if (ev.error === 'aborted' || ev.error === 'no-speech') return;
     voiceListening.value = false;
     if (ev.error === 'not-allowed') {
       message.error('请允许麦克风权限以使用语音作答');
     }
-  };
-  rec.onend = () => {
+  });
+  rec.addEventListener('end', () => {
     if (voiceListening.value && !streaming.value && !speaking.value) {
       try {
         rec.start();
@@ -356,7 +371,7 @@ function ensureSpeechRec() {
     } else {
       voiceListening.value = false;
     }
-  };
+  });
   speechRec = rec;
   return rec;
 }
@@ -369,15 +384,18 @@ function startVoiceListen(auto = false) {
   } else if (speaking.value || ttsPaused.value) {
     return;
   }
-  if (!['OPENING', 'IN_PROGRESS'].includes(statusCode.value)) return;
+  if (!['IN_PROGRESS', 'OPENING'].includes(statusCode.value)) return;
   const rec = ensureSpeechRec();
   if (!rec) {
-    if (!auto) message.warning('当前浏览器不支持语音识别，请改用 Chrome 或手动输入');
+    if (!auto)
+      message.warning('当前浏览器不支持语音识别，请改用 Chrome 或手动输入');
     return;
   }
   try {
     if (!voiceListening.value) {
-      voiceFinalBuf = inputText.value.trim() ? `${inputText.value.trim()} ` : '';
+      voiceFinalBuf = inputText.value.trim()
+        ? `${inputText.value.trim()} `
+        : '';
     }
     rec.start();
     voiceListening.value = true;
@@ -423,16 +441,22 @@ async function ensureMedia() {
       audio: true,
       video: true,
     });
+    if (disposed) {
+      localStream.getTracks().forEach((track) => track.stop());
+      return;
+    }
     mediaReady.value = true;
     await nextTick();
     if (localVideoRef.value) {
       localVideoRef.value.srcObject = localStream;
       await localVideoRef.value.play().catch(() => undefined);
     }
-    startRecorder();
+    if (['IN_PROGRESS', 'OPENING'].includes(statusCode.value)) startRecorder();
     watchLocalTracks();
   } catch (error: any) {
     mediaReady.value = false;
+    localStream?.getTracks().forEach((track) => track.stop());
+    localStream = null;
     const msg = String(error?.message || '');
     mediaError.value =
       /Could not start video source|NotReadableError|NotAllowedError/i.test(msg)
@@ -454,43 +478,162 @@ function watchLocalTracks() {
   });
 }
 
-function startRecorder() {
-  if (!localStream || typeof MediaRecorder === 'undefined') return;
-  recordedChunks = [];
-  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-    ? 'video/webm;codecs=vp9'
-    : 'video/webm';
+function recordingTransport(id: number): RecordingTransport {
+  return {
+    finish: (upload, size, duration) =>
+      finishRecordingUpload(id, upload, size, duration),
+    part: (upload, offset, data) =>
+      uploadRecordingPart(id, upload, offset, data),
+  };
+}
+
+function showUploadNotice(text: string) {
+  uploadNotice.value = text;
+}
+
+async function retryRecordingParts() {
+  if (!transfer || finishingStarted.value) return;
   try {
-    mediaRecorder = new MediaRecorder(localStream, { mimeType: mime });
+    await transfer.retryParts();
+    uploadNotice.value = '';
   } catch {
-    mediaRecorder = new MediaRecorder(localStream);
+    // The upload queue reports the latest failure and keeps pending parts.
   }
-  mediaRecorder.addEventListener('dataavailable', (ev) => {
-    if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+}
+
+function startRecorder() {
+  if (mediaRecorder?.state === 'recording') return;
+  if (!localStream || typeof MediaRecorder === 'undefined') {
+    throw new Error('此浏览器无法录制面试，请使用支持摄像头录制的浏览器。');
+  }
+  const id = sessionId.value;
+  const upload = new RecordingUpload(
+    recordingStore,
+    recordingTransport(id),
+    `${candidateId}:${id}`,
+    showUploadNotice,
+  );
+  const mimeType = ['video/webm;codecs=vp9', 'video/webm', 'video/mp4'].find(
+    (type) => MediaRecorder.isTypeSupported(type),
+  );
+  const recorder = new MediaRecorder(localStream, {
+    ...(mimeType ? { mimeType } : {}),
+    videoBitsPerSecond: 1_200_000,
   });
-  recordStartedAt = Date.now();
-  mediaRecorder.start(2000);
+  const startedAt = Date.now();
+  recorder.addEventListener('dataavailable', (ev) => {
+    if (ev.data.size > 0) upload.add(ev.data, Date.now() - startedAt);
+  });
+  recorder.addEventListener('error', () => {
+    showUploadNotice('录制意外停止，请先保存已经录制的部分。');
+  });
+  recorder.start(2500);
+  mediaRecorder = recorder;
+  transfer = upload;
+}
+
+function releaseMedia() {
+  stopVoiceListen(false);
+  stopSpeaking();
+  livekitRoom?.disconnect();
+  livekitRoom = null;
+  localStream?.getTracks().forEach((track) => track.stop());
+  localStream = null;
+  mediaReady.value = false;
 }
 
 async function stopAndUploadRecording() {
-  if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+  if (observeOnly.value || recordingSaved.value || transfer?.saved) return;
   const recorder = mediaRecorder;
-  await new Promise<void>((resolve) => {
-    recorder.addEventListener('stop', () => resolve(), { once: true });
-    recorder.stop();
-  });
-  if (recordedChunks.length === 0 || !sessionId.value) return;
-  const durationMs = Math.max(0, Date.now() - (recordStartedAt || Date.now()));
-  let blob = new Blob(recordedChunks, { type: 'video/webm' });
-  blob = await stampWebmDuration(blob, durationMs);
-  const fd = new FormData();
-  fd.append('file', blob, `interview-${sessionId.value}.webm`);
-  fd.append('durationSec', String(Math.max(1, Math.round(durationMs / 1000))));
-  try {
-    await uploadRecording(sessionId.value, fd);
-  } catch {
-    message.warning('录像上传失败，可稍后重试');
+  if (!recorder || !transfer) throw new Error('请先开始面试并录制录像。');
+  finishingStarted.value = true;
+  if (recorder.state !== 'inactive') {
+    // Chrome can emit an empty first Blob or only one byte during encoder warm-up.
+    if (transfer.size < 8) {
+      uploadNotice.value = '正在等待首段录像。';
+      await new Promise<void>((resolve) => {
+        const ready = () => {
+          clearTimeout(timeout);
+          recorder.removeEventListener('dataavailable', check);
+          recorder.removeEventListener('stop', ready);
+          resolve();
+        };
+        const check = () => {
+          if (transfer && transfer.size >= 8) ready();
+        };
+        const timeout = setTimeout(ready, 5500);
+        recorder.addEventListener('dataavailable', check);
+        recorder.addEventListener('stop', ready);
+      });
+    }
+    await new Promise<void>((resolve) => {
+      if (recorder.state === 'inactive') {
+        resolve();
+        return;
+      }
+      recorder.addEventListener('stop', () => resolve(), { once: true });
+      recorder.stop();
+    });
   }
+  releaseMedia();
+  uploadNotice.value = '正在保存面试录像，请勿关闭页面。';
+  try {
+    await transfer.finish();
+  } catch (error) {
+    if (transfer.size < 8) {
+      uploadNotice.value =
+        '录像时间过短，未收到数据。请点击「重新录制」后再结束。';
+      emptyRecording.value = true;
+    } else {
+      uploadNotice.value =
+        '录像尚未保存，面试未结束。请恢复网络并点击「重试上传」。';
+    }
+    throw error;
+  }
+  recordingSaved.value = true;
+  uploadNotice.value = '录像已保存，正在生成报告。';
+}
+
+async function prepareCandidate() {
+  if (recovering.value || !candidateId) return;
+  recovering.value = true;
+  recoveryFailed.value = false;
+  uploadNotice.value = '';
+  try {
+    const id = sessionId.value;
+    const recovered = await RecordingUpload.recover(
+      recordingStore,
+      recordingTransport(id),
+      `${candidateId}:${id}`,
+      showUploadNotice,
+    );
+    if (recovered?.count) {
+      message.success('上次录制的片段已保存');
+      if (recovered.stopped) {
+        recordingSaved.value = true;
+        finishingStarted.value = true;
+        uploadNotice.value = '上次的录像已经保存。';
+        return;
+      }
+    }
+  } catch {
+    recoveryFailed.value = true;
+    uploadNotice.value = '上次录制的片段尚未保存，请点击「恢复上传」后再继续。';
+    return;
+  } finally {
+    recovering.value = false;
+  }
+  if (disposed || ['CANCELLED', 'COMPLETED', 'DONE'].includes(statusCode.value))
+    return;
+  await ensureMedia();
+  if (mediaReady.value) await connectLiveKit(true);
+  if (disposed) return;
+  await refreshAlerts(false);
+  alertPollTimer = setInterval(() => {
+    if (!['CANCELLED', 'COMPLETED', 'DONE'].includes(statusCode.value)) {
+      void refreshAlerts(true);
+    }
+  }, 2500);
 }
 
 function attachRemoteTrack(track: Track) {
@@ -575,6 +718,7 @@ async function loadHistory() {
     listMessages(sessionId.value).catch(() => []),
   ]);
   jobTitle.value = session.jobTitle || '';
+  candidateId = session.candidateUserId;
   if (typeof session.amICandidate === 'boolean') {
     amICandidate.value = session.amICandidate;
     roleResolved.value = true;
@@ -636,10 +780,13 @@ async function refreshAlerts(incremental: boolean) {
   const rows = Array.isArray(list) ? list : [];
   if (!incremental) {
     interviewAlerts.value = rows;
-    lastAlertId.value = rows.reduce((m, a) => Math.max(m, a.id || 0), 0);
+    lastAlertId.value = 0;
+    for (const alert of rows) {
+      lastAlertId.value = Math.max(lastAlertId.value, alert.id || 0);
+    }
     return;
   }
-  if (!rows.length) return;
+  if (rows.length === 0) return;
   for (const a of rows) {
     if (!a?.id) continue;
     if (!interviewAlerts.value.some((x) => x.id === a.id)) {
@@ -715,7 +862,7 @@ function finalizeAssistant() {
 
 async function startInterview() {
   if (!canStartInterview.value) {
-    if (['OPENING', 'IN_PROGRESS'].includes(statusCode.value)) {
+    if (['IN_PROGRESS', 'OPENING'].includes(statusCode.value)) {
       message.info('面试已开始，请直接作答');
     } else if (['CANCELLED', 'COMPLETED', 'DONE'].includes(statusCode.value)) {
       message.info('本场面试已结束');
@@ -728,6 +875,12 @@ async function startInterview() {
   }
   if (!sessionId.value) {
     message.error('缺少面试会话 id');
+    return;
+  }
+  try {
+    startRecorder();
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '无法启动录像');
     return;
   }
   streaming.value = true;
@@ -794,33 +947,48 @@ async function sendAnswer() {
 }
 
 async function finishInterview() {
-  if (!sessionId.value) return;
+  if (
+    !sessionId.value ||
+    completing.value ||
+    streaming.value ||
+    recoveryFailed.value
+  )
+    return;
+  if (emptyRecording.value) {
+    recovering.value = true;
+    try {
+      await ensureMedia();
+      if (mediaReady.value) {
+        emptyRecording.value = false;
+        finishingStarted.value = false;
+        uploadNotice.value = '';
+        await connectLiveKit(true);
+      }
+    } finally {
+      recovering.value = false;
+    }
+    return;
+  }
   completing.value = true;
   try {
     await flushProctor();
     await stopAndUploadRecording();
     report.value = await completeInterview(sessionId.value);
+    uploadNotice.value = '';
     setStatus('COMPLETED');
     if (observeOnly.value) {
       message.success('报告已生成');
       await loadObserverData();
       return;
     }
-    // 求职者：结束后离开面试间，回到「我的求职」
-    interruptSpeechForAnswer();
-    stopVoiceListen(false);
-    try {
-      livekitRoom?.disconnect();
-    } catch {
-      /* ignore */
-    }
-    livekitRoom = null;
-    localStream?.getTracks().forEach((t) => t.stop());
-    localStream = null;
+    releaseMedia();
     message.success('面试已结束，报告已生成');
     await router.replace('/hr/recruit-mine');
   } catch (error: any) {
-    message.error(error?.message || '结束失败');
+    if (recordingSaved.value) {
+      uploadNotice.value = '录像已保存，报告生成失败。请点击「重试生成报告」。';
+    }
+    message.error(error?.message || uploadNotice.value || '结束失败');
   } finally {
     completing.value = false;
   }
@@ -870,6 +1038,8 @@ onMounted(async () => {
   window.addEventListener('blur', onBlur);
   window.addEventListener('focus', onFocus);
   window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('beforeunload', warnBeforeClose);
+  window.addEventListener('online', retryRecordingParts);
   proctorTimer = setInterval(() => {
     flushProctor();
   }, 5000);
@@ -882,31 +1052,63 @@ onMounted(async () => {
     return;
   }
 
+  if (disposed) return;
   if (observeOnly.value) {
     mediaReady.value = true;
     setStatus(statusCode.value, '观察中');
     await connectLiveKit(false);
     // 旁听端定时拉取对话/状态，否则候选人开场后这边一直空白
     observerTimer = setInterval(() => {
-      if (!['COMPLETED', 'DONE', 'CANCELLED'].includes(statusCode.value)) {
+      if (!['CANCELLED', 'COMPLETED', 'DONE'].includes(statusCode.value)) {
         loadObserverData();
       }
     }, 2500);
-  } else {
-    await ensureMedia();
-    if (mediaReady.value) {
-      await connectLiveKit(true);
-    }
-    await refreshAlerts(false);
-    alertPollTimer = setInterval(() => {
-      if (!['COMPLETED', 'DONE', 'CANCELLED'].includes(statusCode.value)) {
-        refreshAlerts(true);
-      }
-    }, 2500);
+  } else if (
+    amICandidate.value &&
+    candidateId &&
+    statusCode.value !== 'CANCELLED'
+  ) {
+    await prepareCandidate();
   }
 });
 
+function warnBeforeClose(event: BeforeUnloadEvent) {
+  if (!transfer || transfer.saved || emptyRecording.value) return;
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+onBeforeRouteLeave(() => {
+  if (!accessStore.accessToken) return true;
+  if ((completing.value && !recordingSaved.value) || recovering.value)
+    return false;
+  if (transfer && !transfer.saved && !emptyRecording.value) {
+    return new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: '要离开面试间吗？',
+        content: '录像仍在保存，离开可能丢失最后一段。',
+        okText: '离开',
+        cancelText: '继续面试',
+        onCancel: () => resolve(false),
+        onOk: () => resolve(true),
+      });
+    });
+  }
+  return true;
+});
+
+onBeforeRouteUpdate((to, from) => {
+  if (to.query.id !== from.query.id) {
+    message.warning('请先退出当前面试间，再进入另一场面试。');
+    return false;
+  }
+  return true;
+});
+
 onBeforeUnmount(() => {
+  disposed = true;
+  window.removeEventListener('beforeunload', warnBeforeClose);
+  window.removeEventListener('online', retryRecordingParts);
   revokePlaybackUrls();
   abortCtrl?.abort();
   document.removeEventListener('visibilitychange', onVisibility);
@@ -932,13 +1134,6 @@ onBeforeUnmount(() => {
   livekitRoom = null;
   localStream?.getTracks().forEach((t) => t.stop());
 });
-
-watch(
-  () => route.query.id,
-  async () => {
-    if (sessionId.value) await loadHistory();
-  },
-);
 
 function formatReportList(value: unknown): string {
   if (value === null || value === undefined) return '-';
@@ -971,9 +1166,9 @@ function recordingPlayUrl(r: InterviewRecordingVO): string {
   return '';
 }
 
-function recordingMime(contentType?: string | null, filePath?: string | null) {
+function recordingMime(contentType?: null | string, filePath?: null | string) {
   const ct = (contentType || '').toLowerCase();
-  if (ct.startsWith('video/')) return ct.split(';')[0]!.trim();
+  if (ct.startsWith('video/')) return ct.split(';')[0]?.trim() || 'video/webm';
   if ((filePath || '').toLowerCase().endsWith('.webm') || ct.includes('webm')) {
     return 'video/webm';
   }
@@ -984,6 +1179,11 @@ function recordingMime(contentType?: string | null, filePath?: string | null) {
 }
 
 async function loadPlaybackBlobs(list: InterviewRecordingVO[]) {
+  if (
+    list.length === Object.keys(playbackUrls.value).length &&
+    list.every((item) => item.id && playbackUrls.value[item.id])
+  )
+    return;
   revokePlaybackUrls();
   const token = accessStore.accessToken;
   if (!token || !sessionId.value) return;
@@ -1001,13 +1201,14 @@ async function loadPlaybackBlobs(list: InterviewRecordingVO[]) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) continue;
-      const buf = await res.arrayBuffer();
-      const head = new TextDecoder().decode(buf.slice(0, 32)).trimStart();
+      const blob = await res.blob();
+      const start = await blob.slice(0, 32).text();
+      const head = start.trimStart();
       if (head.startsWith('{') || head.startsWith('[')) continue;
       const mime =
         recordingMime(res.headers.get('content-type'), r.filePath) ||
         recordingMime(r.contentType, r.filePath);
-      next[r.id] = URL.createObjectURL(new Blob([buf], { type: mime }));
+      next[r.id] = URL.createObjectURL(blob.slice(0, blob.size, mime));
     } catch {
       /* ignore single file */
     }
@@ -1084,7 +1285,9 @@ const reportDimensions = computed(() =>
               muted
               playsinline
             ></video>
-            <div class="ir-camera-label">我的画面</div>
+            <div class="ir-camera-label">
+              {{ finishingStarted ? '录制已停止' : '我的画面' }}
+            </div>
             <div v-if="mediaError" class="ir-camera-tip is-error">
               {{ mediaError }}
             </div>
@@ -1137,9 +1340,26 @@ const reportDimensions = computed(() =>
           </div>
 
           <div v-if="!observeOnly" class="ir-composer">
+            <div v-if="uploadNotice || recovering" class="mb-2" role="status">
+              {{ recovering ? '正在检查未上传的录像…' : uploadNotice }}
+              <Button
+                v-if="recoveryFailed"
+                size="small"
+                @click="prepareCandidate"
+              >
+                恢复上传
+              </Button>
+              <Button
+                v-else-if="!recovering && !finishingStarted && mediaReady"
+                size="small"
+                @click="retryRecordingParts"
+              >
+                继续上传
+              </Button>
+            </div>
             <Textarea
               v-model:value="inputText"
-              :disabled="!mediaReady || streaming"
+              :disabled="!mediaReady || streaming || finishingStarted"
               :rows="3"
               class="ir-input"
               :placeholder="
@@ -1157,11 +1377,13 @@ const reportDimensions = computed(() =>
             <p v-else-if="ttsPaused" class="ir-voice-hint">
               ⏸ 播报已暂停，可语音或打字作答
             </p>
-            <p v-else-if="voiceListening" class="ir-voice-hint">🎤 语音识别中…</p>
+            <p v-else-if="voiceListening" class="ir-voice-hint">
+              🎤 语音识别中…
+            </p>
             <div class="ir-actions">
               <Button
                 v-if="canStartInterview"
-                :disabled="!mediaReady || streaming"
+                :disabled="!mediaReady || streaming || finishingStarted"
                 type="primary"
                 @click="startInterview"
               >
@@ -1191,9 +1413,7 @@ const reportDimensions = computed(() =>
                 {{ voiceListening ? '停止听取' : '语音作答' }}
               </Button>
               <Button
-                :disabled="
-                  !canAnswer || !inputText.trim()
-                "
+                :disabled="!canAnswer || !inputText.trim()"
                 type="primary"
                 @click="sendAnswer"
               >
@@ -1201,13 +1421,18 @@ const reportDimensions = computed(() =>
               </Button>
               <Button
                 :disabled="
+                  streaming ||
+                  recovering ||
+                  recoveryFailed ||
+                  canStartInterview ||
+                  (!mediaReady && !finishingStarted) ||
                   ['COMPLETED', 'DONE', 'CANCELLED'].includes(statusCode)
                 "
                 :loading="completing"
                 danger
                 @click="finishInterview"
               >
-                结束面试并生成报告
+                {{ finishLabel }}
               </Button>
             </div>
           </div>
@@ -1332,11 +1557,11 @@ const reportDimensions = computed(() =>
       :closable="false"
       :keyboard="false"
       :mask-closable="false"
-      ok-text="我已知晓"
       title="监考提醒"
-      :cancel-button-props="{ style: { display: 'none' } }"
-      @ok="dismissAlert"
     >
+      <template #footer>
+        <Button type="primary" @click="dismissAlert">我已知晓</Button>
+      </template>
       <p class="ir-alert-modal-body">
         {{ activeAlert?.content || '请遵守面试纪律，保持专注。' }}
       </p>
@@ -1345,8 +1570,6 @@ const reportDimensions = computed(() =>
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,500&family=Noto+Sans+SC:wght@400;500;700&display=swap');
-
 .ir-page :deep(.vben-page-content),
 .ir-studio {
   --ink: #1a2332;
@@ -1359,7 +1582,8 @@ const reportDimensions = computed(() =>
   --warn: #b45309;
   --danger: #b91c1c;
 
-  font-family: 'DM Sans', 'Noto Sans SC', sans-serif;
+  font-family:
+    'DM Sans', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
   color: var(--ink);
 }
 
@@ -1536,16 +1760,16 @@ const reportDimensions = computed(() =>
 .ir-tts-toggle {
   position: relative;
   z-index: 1;
-  margin-top: 10px;
   padding: 6px 14px;
-  border: 1px solid rgb(255 255 255 / 35%);
-  border-radius: 999px;
-  background: rgb(255 255 255 / 12%);
-  color: #fff;
-  cursor: pointer;
+  margin-top: 10px;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  background: rgb(255 255 255 / 12%);
+  border: 1px solid rgb(255 255 255 / 35%);
+  border-radius: 999px;
 }
 
 .ir-tts-toggle:hover {
@@ -1699,8 +1923,8 @@ const reportDimensions = computed(() =>
 }
 
 .ir-alert-box {
-  margin-top: 16px;
   padding-top: 14px;
+  margin-top: 16px;
   border-top: 1px solid var(--line);
 }
 
@@ -1718,18 +1942,18 @@ const reportDimensions = computed(() =>
 
 .ir-preset {
   padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: #fff;
-  color: var(--muted);
-  cursor: pointer;
   font: inherit;
   font-size: 0.78rem;
+  color: var(--muted);
+  cursor: pointer;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 999px;
 }
 
 .ir-preset:hover {
-  border-color: var(--warn);
   color: var(--warn);
+  border-color: var(--warn);
 }
 
 .ir-alert-send {
@@ -1737,8 +1961,8 @@ const reportDimensions = computed(() =>
 }
 
 .ir-alert-sent {
-  margin: 12px 0 0;
   padding: 0;
+  margin: 12px 0 0;
   list-style: none;
 }
 
@@ -1747,16 +1971,16 @@ const reportDimensions = computed(() =>
   flex-direction: column;
   gap: 2px;
   padding: 8px 0;
-  border-bottom: 1px dashed var(--line);
   font-size: 0.88rem;
+  border-bottom: 1px dashed var(--line);
 }
 
 .ir-alert-modal-body {
   margin: 0;
   font-size: 1.05rem;
+  font-weight: 600;
   line-height: 1.7;
   color: #7c2d12;
-  font-weight: 600;
 }
 
 .ir-input :deep(textarea) {
@@ -1767,9 +1991,9 @@ const reportDimensions = computed(() =>
 
 .ir-voice-hint {
   margin: 0;
-  color: #0f766e;
   font-size: 0.8rem;
   font-weight: 600;
+  color: #0f766e;
 }
 
 .ir-actions {

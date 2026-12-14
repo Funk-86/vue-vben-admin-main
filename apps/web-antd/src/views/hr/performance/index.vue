@@ -1,4 +1,6 @@
 <script lang="ts" setup>
+import type { Dayjs } from 'dayjs';
+
 import type { PerformanceReviewVO, PerformanceTaskHintVO } from '#/api/hr';
 
 import { computed, onMounted, reactive, ref } from 'vue';
@@ -18,7 +20,6 @@ import {
   Table,
   Tag,
 } from 'ant-design-vue';
-import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 
 import {
@@ -126,8 +127,8 @@ const monthPickerValue = computed(() =>
     : undefined,
 );
 
-function onMonthPick(value: Dayjs | null) {
-  form.periodKey = value ? value.format('YYYY-MM') : '';
+function onMonthPick(value: Dayjs | null | string) {
+  form.periodKey = value ? dayjs(value).format('YYYY-MM') : '';
 }
 
 const columns = [

@@ -8,6 +8,7 @@ import type {
 
 import { requestClient } from '#/api/request';
 
+import { HR_TIMEOUTS } from './timeouts';
 import { MAX_PAGE_SIZE } from './types';
 
 export async function getEmployees(
@@ -72,7 +73,10 @@ export async function exportEmployeesExcel(params?: {
   roleCode?: string;
   status?: number;
 }) {
-  return requestClient.download<Blob>('/employees/export', { params });
+  return requestClient.download<Blob>('/employees/export', {
+    params,
+    timeout: HR_TIMEOUTS.export,
+  });
 }
 
 export interface EmployeeImportFailure {
@@ -92,7 +96,9 @@ export async function downloadEmployeeImportTemplate() {
 }
 
 export async function importEmployeesExcel(file: File) {
-  return requestClient.upload<EmployeeImportResult>('/employees/import', {
-    file,
-  });
+  return requestClient.upload<EmployeeImportResult>(
+    '/employees/import',
+    { file },
+    { timeout: HR_TIMEOUTS.batch },
+  );
 }

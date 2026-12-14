@@ -1,17 +1,12 @@
 <script lang="ts" setup>
+import type { AiChatMessage, AiTaskCard } from '#/api/hr/ai';
+
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
-import {
-  Button,
-  Drawer,
-  Input,
-  Progress,
-  Spin,
-  Tag,
-} from 'ant-design-vue';
+import { Button, Drawer, Input, Progress, Spin, Tag } from 'ant-design-vue';
 
-import { aiChat, type AiChatMessage, type AiTaskCard } from '#/api/hr/ai';
+import { aiChat } from '#/api/hr/ai';
 
 interface UiMessage {
   content: string;
@@ -214,9 +209,9 @@ function escapeHtml(source: string) {
 
 function renderInline(source: string) {
   return source
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/__(.+?)__/g, '<strong>$1</strong>');
+    .replaceAll(/`([^`]+)`/g, '<code>$1</code>')
+    .replaceAll(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replaceAll(/__(.+?)__/g, '<strong>$1</strong>');
 }
 
 /** 只渲染标题、列表、加粗和行内代码，先转义 HTML。 */
@@ -232,14 +227,14 @@ function renderMarkdown(source: string) {
   };
   for (const line of lines) {
     const heading = /^(#{1,3})\s+(.+)$/.exec(line);
-    if (heading) {
+    if (heading?.[1] && heading[2]) {
       closeList();
       const level = heading[1].length;
       html.push(`<h${level}>${renderInline(heading[2])}</h${level}>`);
       continue;
     }
     const unordered = /^[-*]\s+(.+)$/.exec(line);
-    if (unordered) {
+    if (unordered?.[1]) {
       if (list !== 'ul') {
         closeList();
         html.push('<ul>');
@@ -249,7 +244,7 @@ function renderMarkdown(source: string) {
       continue;
     }
     const ordered = /^\d+\.\s+(.+)$/.exec(line);
-    if (ordered) {
+    if (ordered?.[1]) {
       if (list !== 'ol') {
         closeList();
         html.push('<ol>');
@@ -339,10 +334,7 @@ onBeforeUnmount(() => {
               <div v-else v-html="renderMarkdown(item.content)"></div>
             </div>
 
-            <div
-              v-if="item.tasks?.length"
-              class="space-y-2"
-            >
+            <div v-if="item.tasks?.length" class="space-y-2">
               <button
                 v-for="task in item.tasks"
                 :key="task.id"
@@ -351,12 +343,20 @@ onBeforeUnmount(() => {
                 @click="openTaskDetail(task.id)"
               >
                 <div class="mb-1 flex items-start justify-between gap-2">
-                  <span class="font-medium text-gray-900">{{ task.title }}</span>
-                  <Tag v-if="task.overdue" color="error" class="m-0 shrink-0">逾期</Tag>
+                  <span class="font-medium text-gray-900">{{
+                    task.title
+                  }}</span>
+                  <Tag v-if="task.overdue" color="error" class="m-0 shrink-0">
+                    逾期
+                  </Tag>
                 </div>
                 <div class="mb-2 flex flex-wrap gap-1 text-xs">
-                  <Tag class="m-0" color="processing">{{ task.myStatusLabel || '未知' }}</Tag>
-                  <Tag class="m-0">优先级：{{ task.priorityLabel || '中' }}</Tag>
+                  <Tag class="m-0" color="processing">
+                    {{ task.myStatusLabel || '未知' }}
+                  </Tag>
+                  <Tag class="m-0">
+                    优先级：{{ task.priorityLabel || '中' }}
+                  </Tag>
                 </div>
                 <Progress
                   :percent="task.myProgress ?? 0"
@@ -373,7 +373,8 @@ onBeforeUnmount(() => {
                 />
                 <div class="mt-1 text-xs text-gray-500">
                   截止：{{ task.dueTime || '未设置' }}
-                  <span v-if="task.creatorName"> · 创建人：{{ task.creatorName }}</span>
+                  <span v-if="task.creatorName">
+                    · 创建人：{{ task.creatorName }}</span>
                 </div>
                 <div class="mt-1 text-xs text-blue-500">点击查看详情 →</div>
               </button>
@@ -414,17 +415,17 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin: 0;
   padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: #1677ff;
-  color: #fff;
+  margin: 0;
   font-size: 16px;
   font-weight: 700;
   line-height: 1;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  color: #fff;
   outline: none;
+  background: #1677ff;
+  border: none;
+  border-radius: 50%;
+  box-shadow: 0 6px 16px rgb(0 0 0 / 18%);
 }
 
 .hr-ai-fab:hover {
@@ -461,8 +462,8 @@ onBeforeUnmount(() => {
 
 .ai-md :deep(ul),
 .ai-md :deep(ol) {
-  margin: 4px 0;
   padding-left: 1.2em;
+  margin: 4px 0;
 }
 
 .ai-md :deep(li) {
@@ -475,8 +476,8 @@ onBeforeUnmount(() => {
 
 .ai-md :deep(code) {
   padding: 0 4px;
-  border-radius: 4px;
-  background: #f3f4f6;
   font-size: 12px;
+  background: #f3f4f6;
+  border-radius: 4px;
 }
 </style>

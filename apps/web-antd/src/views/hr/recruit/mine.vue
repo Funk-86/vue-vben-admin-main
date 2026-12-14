@@ -24,6 +24,7 @@ import {
   listApplications,
   listPublicJobs,
 } from '#/api/hr/recruit';
+import { pendingRecordingScopes } from '#/utils/hr/recording-cache';
 import {
   APP_STATUS_COLOR,
   appStatusLabel,
@@ -46,6 +47,13 @@ const jobs = ref<JobPostVO[]>([]);
 const applications = ref<ApplicationVO[]>([]);
 const jobTotal = ref(0);
 const appTotal = ref(0);
+const pendingScopes = ref(new Set<string>());
+
+function hasPendingRecording(row: ApplicationVO) {
+  return pendingScopes.value.has(
+    `${row.candidateUserId}:${row.interviewSessionId}`,
+  );
+}
 const jobQuery = reactive({ pageNum: 1, pageSize: 10 });
 const appQuery = reactive({ pageNum: 1, pageSize: 10 });
 
@@ -103,6 +111,9 @@ async function loadApps() {
     const res = await listApplications();
     applications.value = Array.isArray(res) ? res : [];
     appTotal.value = applications.value.length;
+    pendingScopes.value = await pendingRecordingScopes().catch(
+      () => new Set<string>(),
+    );
   } finally {
     appsLoading.value = false;
   }
@@ -293,12 +304,19 @@ onMounted(async () => {
         </template>
         <template v-else-if="column.key === 'action'">
           <Button
-            v-if="canEnterInterview(record as ApplicationVO)"
+            v-if="
+              hasPendingRecording(record as ApplicationVO) ||
+              canEnterInterview(record as ApplicationVO)
+            "
             size="small"
             type="link"
             @click="enterInterview(record as ApplicationVO)"
           >
-            进入面试间
+            {{
+              hasPendingRecording(record as ApplicationVO)
+                ? '恢复录像上传'
+                : '进入面试间'
+            }}
           </Button>
           <Button
             v-else-if="record.status === 'REOPEN'"

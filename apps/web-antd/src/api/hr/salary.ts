@@ -2,6 +2,8 @@ import type { PageQuery, PageResult, SalaryVO } from './types';
 
 import { requestClient } from '#/api/request';
 
+import { HR_TIMEOUTS } from './timeouts';
+
 export interface SalaryPreviewVO {
   actualSalary: number;
   baseSalary: number;
@@ -66,7 +68,10 @@ export async function getMySalaryById(id: number) {
 }
 
 export async function exportMySalaryExcel(params?: { salaryMonth?: string }) {
-  return requestClient.download<Blob>('/salary/mine/export', { params });
+  return requestClient.download<Blob>('/salary/mine/export', {
+    params,
+    timeout: HR_TIMEOUTS.export,
+  });
 }
 
 export async function getDeductRules() {
@@ -104,7 +109,7 @@ export async function generateSalaryBatch(data: {
     errors: string[];
     failed: number;
     success: number;
-  }>('/salary/generate-batch', data);
+  }>('/salary/generate-batch', data, { timeout: HR_TIMEOUTS.batch });
 }
 
 export async function createSalary(data: {
@@ -177,7 +182,13 @@ export async function setRewardSwitch(salaryMonth: string, enabled: boolean) {
 
 export async function getStatutoryRules() {
   return requestClient.get<
-    { enabled: number; id: number; rate: number; ruleCode: string; ruleName: string }[]
+    {
+      enabled: number;
+      id: number;
+      rate: number;
+      ruleCode: string;
+      ruleName: string;
+    }[]
   >('/salary/statutory-rules');
 }
 

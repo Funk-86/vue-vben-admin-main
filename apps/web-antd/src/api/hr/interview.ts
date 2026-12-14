@@ -2,6 +2,8 @@ import { useAccessStore } from '@vben/stores';
 
 import { requestClient } from '#/api/request';
 
+import { HR_TIMEOUTS } from './timeouts';
+
 export interface InterviewSessionVO {
   amICandidate?: boolean;
   applicationId: number;
@@ -186,7 +188,11 @@ export async function listMessages(id: number) {
 }
 
 export async function completeInterview(id: number) {
-  return requestClient.post<InterviewReportVO>(`/interviews/${id}/complete`);
+  return requestClient.post<InterviewReportVO>(
+    `/interviews/${id}/complete`,
+    undefined,
+    { timeout: HR_TIMEOUTS.ai },
+  );
 }
 
 export async function getReport(id: number) {
@@ -206,11 +212,35 @@ export async function listProctorEvents(id: number) {
   );
 }
 
-export async function uploadRecording(id: number, formData: FormData) {
+export function uploadRecordingPart(
+  sessionId: number,
+  uploadId: string,
+  offset: number,
+  data: Blob,
+) {
+  const body = new FormData();
+  body.append('file', data, 'part');
+  return requestClient.post<number>(
+    `/interviews/${sessionId}/recording/${uploadId}/parts`,
+    body,
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      params: { offset },
+      timeout: HR_TIMEOUTS.recording,
+    },
+  );
+}
+
+export function finishRecordingUpload(
+  sessionId: number,
+  uploadId: string,
+  totalBytes: number,
+  durationSec: number,
+) {
   return requestClient.post<InterviewRecordingVO>(
-    `/interviews/${id}/recording`,
-    formData,
-    { headers: { 'Content-Type': 'multipart/form-data' } },
+    `/interviews/${sessionId}/recording/${uploadId}/finish`,
+    undefined,
+    { params: { durationSec, totalBytes }, timeout: HR_TIMEOUTS.recording },
   );
 }
 

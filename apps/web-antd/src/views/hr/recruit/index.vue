@@ -47,8 +47,8 @@ import {
   updateCandidateStatus,
   updateJob,
 } from '#/api/hr/recruit';
-import { flattenDepartmentOptions } from '#/views/hr/constants';
 import { ensureVideoDuration } from '#/utils/hr/fix-webm-duration';
+import { flattenDepartmentOptions } from '#/views/hr/constants';
 import {
   APP_STATUS_COLOR,
   APP_STATUS_LABEL,
@@ -137,7 +137,9 @@ async function loadCandidates() {
   if (!canManage.value) return;
   candidateLoading.value = true;
   try {
-    const res = await listCandidateAccounts(candidateKeyword.value.trim() || undefined);
+    const res = await listCandidateAccounts(
+      candidateKeyword.value.trim() || undefined,
+    );
     candidates.value = Array.isArray(res) ? res : [];
     candidatePag.total = candidates.value.length;
     candidatePag.current = 1;
@@ -153,7 +155,10 @@ function openCreateCandidate() {
 }
 
 async function saveCandidate() {
-  if (!candidateForm.username.trim() || candidateForm.username.trim().length < 3) {
+  if (
+    !candidateForm.username.trim() ||
+    candidateForm.username.trim().length < 3
+  ) {
     message.warning('用户名至少 3 位');
     return;
   }
@@ -300,7 +305,7 @@ function parseMaybeJson(raw: unknown): unknown {
 const reportView = computed(() => {
   const r = detailReport.value;
   if (!r) return null;
-  const fromRaw = parseMaybeJson(r.rawJson) as Record<string, unknown> | null;
+  const fromRaw = parseMaybeJson(r.rawJson) as null | Record<string, unknown>;
   const base =
     fromRaw && typeof fromRaw === 'object' && !Array.isArray(fromRaw)
       ? fromRaw
@@ -341,9 +346,9 @@ const reportHighlights = computed(() => {
       };
     })
     .filter(Boolean) as Array<{
-    question: string;
     answerSummary: string;
     comment: string;
+    question: string;
   }>;
 });
 
@@ -401,7 +406,6 @@ function openCreateJob() {
   positions.value = [];
   jobModalOpen.value = true;
 }
-
 
 function openJobDetail(row: JobPostVO) {
   jobDetail.value = row;
@@ -569,9 +573,9 @@ function revokeDetailPlayback() {
   detailPlaybackUrls.value = {};
 }
 
-function recordingMime(contentType?: string | null, filePath?: string | null) {
+function recordingMime(contentType?: null | string, filePath?: null | string) {
   const ct = (contentType || '').toLowerCase();
-  if (ct.startsWith('video/')) return ct.split(';')[0]!.trim();
+  if (ct.startsWith('video/')) return ct.split(';')[0]?.trim() || 'video/webm';
   if ((filePath || '').toLowerCase().endsWith('.webm') || ct.includes('webm')) {
     return 'video/webm';
   }
@@ -583,7 +587,7 @@ function recordingMime(contentType?: string | null, filePath?: string | null) {
 
 async function loadDetailPlaybackBlobs(
   sessionId: number,
-  list: Array<{ id?: number; contentType?: string; filePath?: string }>,
+  list: Array<{ contentType?: string; filePath?: string; id?: number }>,
 ) {
   revokeDetailPlayback();
   const token = accessStore.accessToken;
@@ -608,8 +612,9 @@ async function loadDetailPlaybackBlobs(
         lastErr = `HTTP ${res.status}`;
         continue;
       }
-      const buf = await res.arrayBuffer();
-      const head = new TextDecoder().decode(buf.slice(0, 32)).trimStart();
+      const blob = await res.blob();
+      const start = await blob.slice(0, 32).text();
+      const head = start.trimStart();
       if (head.startsWith('{') || head.startsWith('[')) {
         fail += 1;
         lastErr = '接口返回了错误信息而非录像';
@@ -618,10 +623,10 @@ async function loadDetailPlaybackBlobs(
       const mime =
         recordingMime(res.headers.get('content-type'), r.filePath) ||
         recordingMime(r.contentType, r.filePath);
-      next[r.id] = URL.createObjectURL(new Blob([buf], { type: mime }));
-    } catch (e: any) {
+      next[r.id] = URL.createObjectURL(blob.slice(0, blob.size, mime));
+    } catch (error: any) {
       fail += 1;
-      lastErr = e?.message || '网络异常';
+      lastErr = error?.message || '网络异常';
     }
   }
   detailPlaybackUrls.value = next;
@@ -901,7 +906,9 @@ onBeforeUnmount(() => {
             @press-enter="loadCandidates"
           />
           <Button type="primary" @click="loadCandidates">查询</Button>
-          <Button type="primary" @click="openCreateCandidate">新建求职者</Button>
+          <Button type="primary" @click="openCreateCandidate">
+            新建求职者
+          </Button>
         </div>
         <Table
           :columns="candidateColumns"
@@ -930,13 +937,17 @@ onBeforeUnmount(() => {
               {{ formatTime(record.lastLogin) }}
             </template>
             <template v-else-if="column.key === 'action'">
-              <Button size="small" type="link" @click="openResetPwd(record)">
+              <Button
+                size="small"
+                type="link"
+                @click="openResetPwd(record as CandidateAccountVO)"
+              >
                 重置密码
               </Button>
               <Button
                 size="small"
                 type="link"
-                @click="toggleCandidateStatus(record)"
+                @click="toggleCandidateStatus(record as CandidateAccountVO)"
               >
                 {{ record.status === 1 ? '禁用' : '启用' }}
               </Button>
@@ -984,7 +995,6 @@ onBeforeUnmount(() => {
       </Form>
     </Modal>
 
-
     <Modal
       v-model:open="jobDetailOpen"
       :footer="null"
@@ -999,18 +1009,16 @@ onBeforeUnmount(() => {
           <span class="text-gray-500">部门：</span>{{ jobDetail.deptName || '-' }}
         </p>
         <p class="mb-2">
-          <span class="text-gray-500">岗位：</span
-          >{{ jobDetail.positionName || '-' }}
+          <span class="text-gray-500">岗位：</span>{{ jobDetail.positionName || '-' }}
         </p>
         <p class="mb-2">
           <span class="text-gray-500">状态：</span>
-          <Tag :color="JOB_STATUS_COLOR[jobDetail.status] || 'default'">
+          <Tag :color="JOB_STATUS_COLOR[jobDetail.status ?? ''] || 'default'">
             {{ jobStatusLabel(jobDetail.status) }}
           </Tag>
         </p>
         <p class="mb-2">
-          <span class="text-gray-500">创建时间：</span
-          >{{ formatTime(jobDetail.createdAt) }}
+          <span class="text-gray-500">创建时间：</span>{{ formatTime(jobDetail.createdAt) }}
         </p>
         <div class="mt-4">
           <div class="mb-2 text-gray-500">岗位描述 JD</div>
@@ -1078,7 +1086,9 @@ onBeforeUnmount(() => {
           <h4 class="mb-3 text-base font-semibold">面试报告</h4>
           <div v-if="!reportView" class="text-slate-500">暂无报告</div>
           <div v-else class="space-y-4">
-            <div class="flex flex-wrap items-end gap-6 rounded-lg bg-slate-50 px-4 py-3">
+            <div
+              class="flex flex-wrap items-end gap-6 rounded-lg bg-slate-50 px-4 py-3"
+            >
               <div>
                 <div class="text-3xl font-semibold text-slate-900">
                   {{ reportView.totalScore ?? '—' }}
@@ -1125,7 +1135,9 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="reportHighlights.length">
-              <div class="mb-2 text-sm font-medium text-slate-700">问答要点</div>
+              <div class="mb-2 text-sm font-medium text-slate-700">
+                问答要点
+              </div>
               <div class="space-y-3">
                 <div
                   v-for="(h, idx) in reportHighlights"

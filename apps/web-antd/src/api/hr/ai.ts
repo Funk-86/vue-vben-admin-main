@@ -1,5 +1,7 @@
 import { requestClient } from '#/api/request';
 
+import { HR_TIMEOUTS } from './timeouts';
+
 export interface AiChatMessage {
   content: string;
   role: 'assistant' | 'system' | 'user';
@@ -27,9 +29,17 @@ export interface AiTaskDraftResult {
 }
 
 export async function aiChat(messages: AiChatMessage[]) {
-  return requestClient.post<AiChatResult>('/ai/chat', { messages });
+  return requestClient.post<AiChatResult>(
+    '/ai/chat',
+    { messages },
+    { timeout: HR_TIMEOUTS.ai },
+  );
 }
 
 export async function aiTaskDraft(prompt: string) {
-  return requestClient.post<AiTaskDraftResult>('/ai/task-draft', { prompt });
+  return requestClient.post<AiTaskDraftResult>(
+    '/ai/task-draft',
+    { prompt },
+    { timeout: HR_TIMEOUTS.ai },
+  );
 }

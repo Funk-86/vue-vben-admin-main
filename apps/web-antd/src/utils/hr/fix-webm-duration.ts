@@ -47,16 +47,20 @@ export async function stampWebmDuration(
 
 /** EBML float64 Duration (ID 0x4489) — 极简就地改写 */
 function writeWebmDuration(
-  data: Uint8Array,
+  data: Uint8Array<ArrayBuffer>,
   durationMs: number,
-): Uint8Array | null {
+): null | Uint8Array<ArrayBuffer> {
   const scan = Math.min(data.length, 256 * 1024);
   let i = 0;
   while (i + 12 < scan) {
     if (data[i] === 0x44 && data[i + 1] === 0x89) {
       const size = data[i + 2];
       if (size === 0x88 && i + 11 < data.length) {
-        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const view = new DataView(
+          data.buffer,
+          data.byteOffset,
+          data.byteLength,
+        );
         view.setFloat64(i + 3, durationMs, false);
         return data;
       }

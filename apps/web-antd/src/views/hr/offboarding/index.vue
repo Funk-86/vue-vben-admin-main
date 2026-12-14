@@ -7,20 +7,28 @@ import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 
-import { Button, Input, message, Modal, Select, Table, Tag } from 'ant-design-vue';
+import {
+  Button,
+  Input,
+  message,
+  Modal,
+  Select,
+  Table,
+  Tag,
+} from 'ant-design-vue';
 
-import { getEmployees } from '#/api/hr/employee';
 import {
   completeChecklistItem,
   listChecklistInstances,
   startChecklist,
 } from '#/api/hr/checklist';
+import { getEmployees } from '#/api/hr/employee';
 import {
+  CHECKLIST_ITEM_STATUS_COLOR,
   CHECKLIST_ITEM_STATUS_MAP,
+  EMPLOYEE_STATUS_COLOR,
   EMPLOYEE_STATUS_MAP,
   mapLabel,
-  EMPLOYEE_STATUS_COLOR,
-  CHECKLIST_ITEM_STATUS_COLOR,
   statusTagColor,
 } from '#/views/hr/constants';
 import { ROLE_NAME_MAP } from '#/views/hr/roles';
@@ -63,7 +71,13 @@ const employeeColumns = [
 ];
 
 const checklistColumns = [
-  { title: '事项', dataIndex: 'itemName', key: 'itemName', width: 220, ellipsis: true },
+  {
+    title: '事项',
+    dataIndex: 'itemName',
+    key: 'itemName',
+    width: 220,
+    ellipsis: true,
+  },
   { title: '角色', dataIndex: 'assigneeRole', key: 'assigneeRole', width: 140 },
   { title: '必做', dataIndex: 'requiredFlag', key: 'requiredFlag', width: 100 },
   { title: '状态', dataIndex: 'status', key: 'status', width: 100 },
@@ -134,10 +148,7 @@ function confirmGenerate(ids: number[], label: string) {
         message.success(
           ids.length > 1 ? '已批量生成离职交接清单' : '已生成离职交接清单',
         );
-        if (
-          viewingEmployee.value &&
-          ids.includes(viewingEmployee.value.id)
-        ) {
+        if (viewingEmployee.value && ids.includes(viewingEmployee.value.id)) {
           await viewChecklist(viewingEmployee.value);
         }
       } catch (error: any) {
@@ -155,9 +166,7 @@ function generateOne(record: EmployeeVO) {
 }
 
 function generateBatch() {
-  const ids = checkedKeys.value
-    .map((k) => Number(k))
-    .filter((n) => !Number.isNaN(n));
+  const ids = checkedKeys.value.map(Number).filter((n) => !Number.isNaN(n));
   confirmGenerate(ids, `确认为选中的 ${ids.length} 名员工生成离职交接？`);
 }
 
@@ -233,14 +242,18 @@ onMounted(() => {
           </Tag>
         </template>
         <div v-else-if="column.key === 'action'" class="flex gap-1">
-          <Button size="small" type="link" @click="viewChecklist(record)">
+          <Button
+            size="small"
+            type="link"
+            @click="viewChecklist(record as EmployeeVO)"
+          >
             查看清单
           </Button>
           <Button
             size="small"
             type="link"
             :disabled="generating"
-            @click="generateOne(record)"
+            @click="generateOne(record as EmployeeVO)"
           >
             生成清单
           </Button>
@@ -283,7 +296,9 @@ onMounted(() => {
           </Tag>
         </template>
         <template v-else-if="column.key === 'status'">
-          <Tag :color="statusTagColor(CHECKLIST_ITEM_STATUS_COLOR, record.status)">
+          <Tag
+            :color="statusTagColor(CHECKLIST_ITEM_STATUS_COLOR, record.status)"
+          >
             {{ mapLabel(CHECKLIST_ITEM_STATUS_MAP, record.status) }}
           </Tag>
         </template>

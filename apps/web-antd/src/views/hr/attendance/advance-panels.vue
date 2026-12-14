@@ -42,10 +42,10 @@ import {
   rejectOvertimeRequest,
 } from '#/api/hr';
 import {
-  ATTENDANCE_STATUS_MAP,
   ATTENDANCE_STATUS_COLOR,
-  LEAVE_REQUEST_STATUS_MAP,
+  ATTENDANCE_STATUS_MAP,
   LEAVE_REQUEST_STATUS_COLOR,
+  LEAVE_REQUEST_STATUS_MAP,
   statusTagColor,
 } from '#/views/hr/constants';
 import { useHrAccess } from '#/views/hr/roles';
@@ -59,11 +59,10 @@ const canApprove = computed(() => canFeat('feat.attendance.approve'));
 const { ensureForMonth, markOf } = useHolidayMarks();
 void ensureForMonth(dayjs());
 
-function onOtPanelChange(value: dayjs.Dayjs | [dayjs.Dayjs, dayjs.Dayjs]) {
-  const d = Array.isArray(value) ? value[0] : value;
+function onOtPanelChange(value: [dayjs.Dayjs, dayjs.Dayjs] | [string, string]) {
+  const [d] = value;
   if (d) void ensureForMonth(d);
 }
-
 
 const activeTab = ref('overtime');
 const loading = ref(false);
@@ -258,15 +257,16 @@ async function submitOt() {
     return;
   }
   const hours = calcOtHours(otForm.startTime, otForm.endTime);
-  if (hours == null || hours <= 0) {
+  if (hours === undefined || hours <= 0) {
     message.warning('结束时间必须晚于开始时间');
     return;
   }
   const start = otForm.dateRange[0].format('YYYY-MM-DD');
   const end = otForm.dateRange[1].format('YYYY-MM-DD');
   const dayCount =
-    otForm.dateRange[1].startOf('day').diff(otForm.dateRange[0].startOf('day'), 'day') +
-    1;
+    otForm.dateRange[1]
+      .startOf('day')
+      .diff(otForm.dateRange[0].startOf('day'), 'day') + 1;
   await createOvertimeRequest({
     endTime: otForm.endTime.format('HH:mm:ss'),
     hours,
@@ -338,7 +338,9 @@ onMounted(() => {
   >
     <Tabs.TabPane key="overtime" tab="加班申请">
       <div class="mb-3 text-xs text-gray-500">
-        休息日、节假日上班前请先在此申请加班并等待审批通过，否则当天无法打卡。审批按「直属上级 → 人事」顺序，未轮到本人时本页不显示通过/拒绝，请看「当前审批」或前往审批中心。
+        休息日、节假日上班前请先在此申请加班并等待审批通过，否则当天无法打卡。审批按「直属上级
+        →
+        人事」顺序，未轮到本人时本页不显示通过/拒绝，请看「当前审批」或前往审批中心。
       </div>
       <div class="mb-3 flex flex-wrap items-center gap-3">
         <Button type="primary" @click="otModal = true">提交加班</Button>
@@ -381,7 +383,11 @@ onMounted(() => {
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <Tag :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)">{{ LEAVE_REQUEST_STATUS_MAP[record.status] }}</Tag>
+            <Tag
+              :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)"
+            >
+              {{ LEAVE_REQUEST_STATUS_MAP[record.status] }}
+            </Tag>
           </template>
           <template v-else-if="column.key === 'action' && record.status === 0">
             <Space>
@@ -494,7 +500,11 @@ onMounted(() => {
             </Tag>
           </template>
           <template v-else-if="column.key === 'status'">
-            <Tag :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)">{{ LEAVE_REQUEST_STATUS_MAP[record.status] }}</Tag>
+            <Tag
+              :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)"
+            >
+              {{ LEAVE_REQUEST_STATUS_MAP[record.status] }}
+            </Tag>
           </template>
           <template v-else-if="column.key === 'action' && record.status === 0">
             <Space>
@@ -570,7 +580,11 @@ onMounted(() => {
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <Tag :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)">{{ LEAVE_REQUEST_STATUS_MAP[record.status] }}</Tag>
+            <Tag
+              :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)"
+            >
+              {{ LEAVE_REQUEST_STATUS_MAP[record.status] }}
+            </Tag>
           </template>
           <template v-else-if="column.key === 'action' && record.status === 0">
             <Space>
@@ -643,13 +657,11 @@ onMounted(() => {
               <span
                 v-if="markOf(current) === 'rest'"
                 class="hr-day-mark is-rest"
-                >休</span
-              >
+                >休</span>
               <span
                 v-else-if="markOf(current) === 'work'"
                 class="hr-day-mark is-work"
-                >班</span
-              >
+                >班</span>
             </div>
           </template>
         </DatePicker.RangePicker>

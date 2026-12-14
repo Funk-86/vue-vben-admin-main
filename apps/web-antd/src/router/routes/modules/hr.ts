@@ -1,9 +1,9 @@
 import type { RouteRecordRaw } from 'vue-router';
 
 import {
+  HR_ROLE,
   ROLE_ALL,
   ROLE_CANDIDATE,
-  HR_ROLE,
   ROLE_HR_COMP,
   ROLE_HR_ER,
   ROLE_HR_SSC,
@@ -349,6 +349,7 @@ const routes: RouteRecordRaw[] = [
         meta: {
           authority: ROLE_INTERVIEW_ROOM,
           hideInMenu: true,
+          keepAlive: false,
           icon: 'lucide:video',
           title: 'AI面试间',
         },

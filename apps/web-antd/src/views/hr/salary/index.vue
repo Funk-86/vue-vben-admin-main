@@ -47,13 +47,13 @@ import {
   updateDeductRule,
   updateStatutoryRate,
 } from '#/api/hr';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import {
-  SALARY_STATUS_MAP,
   SALARY_STATUS_COLOR,
+  SALARY_STATUS_MAP,
   statusTagColor,
 } from '#/views/hr/constants';
-import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
-import { HR_ROLE, hasAnyRole, useHrAccess } from '#/views/hr/roles';
+import { hasAnyRole, HR_ROLE, useHrAccess } from '#/views/hr/roles';
 import { hrTablePagination, onTablePageChange } from '#/views/hr/table-utils';
 import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
@@ -63,10 +63,28 @@ const userStore = useUserStore();
 const { canFeat } = useHrAccess();
 const canManageSalary = computed(() => canFeat('feat.salary.manage'));
 const canPayrollManager = computed(() =>
-  hasAnyRole(userStore.userInfo?.roles, [HR_ROLE.SUPER_ADMIN, HR_ROLE.HR_ADMIN]),
+  hasAnyRole(userStore.userInfo?.roles, [
+    HR_ROLE.SUPER_ADMIN,
+    HR_ROLE.HR_ADMIN,
+  ]),
 );
-const { checkedCount, checkedKeys, clearChecked, rowSelection } =
-  useHrTableSelection();
+const {
+  checkedCount,
+  checkedKeys,
+  clearChecked,
+  rowSelection: selection,
+} = useHrTableSelection();
+
+function canChangeSalary(record: Partial<SalaryVO>) {
+  return record.status === 0 && record.adjustPending !== 1;
+}
+
+const rowSelection = computed(() => ({
+  ...selection.value,
+  getCheckboxProps: (row: Partial<SalaryVO>) => ({
+    disabled: !canChangeSalary(row),
+  }),
+}));
 
 const loading = ref(false);
 const list = ref<SalaryVO[]>([]);
@@ -76,6 +94,8 @@ const editing = ref<null | SalaryVO>(null);
 const previewTip = ref('');
 const deductDetail = ref('');
 const previewLoading = ref(false);
+const previewValid = ref(false);
+let previewSequence = 0;
 const pagination = reactive({ current: 1, pageSize: 10, total: 0 });
 const activeTab = ref('list');
 const deductRules = ref<AttendanceDeductRuleVO[]>([]);
@@ -87,7 +107,13 @@ const adjustTarget = ref<null | SalaryVO>(null);
 const rewardMonth = ref(dayjs());
 const rewardEnabled = ref(true);
 const statutoryRules = ref<
-  { enabled: number; id: number; rate: number; ruleCode: string; ruleName: string }[]
+  {
+    enabled: number;
+    id: number;
+    rate: number;
+    ruleCode: string;
+    ruleName: string;
+  }[]
 >([]);
 
 const showPayReminder = computed(() => {
@@ -114,14 +140,7 @@ const formState = reactive({
 
 const employeeOptions = ref<{ label: string; value: number }[]>([]);
 
-const actualPreview = computed(() => {
-  return (
-    (formState.baseSalary || 0) +
-    (formState.seniorityPay || 0) +
-    (formState.bonus || 0) -
-    (formState.deduction || 0)
-  ).toFixed(2);
-});
+const actualPreview = ref('');
 
 const columns = [
   { dataIndex: 'salaryMonth', key: 'salaryMonth', title: '月份', width: 100 },
@@ -162,6 +181,14 @@ async function loadData(page?: { current: number; pageSize: number }) {
     };
     const result = await getSalaryList(params);
     list.value = result.records;
+    const unavailable = new Set(
+      result.records
+        .filter((row) => !canChangeSalary(row))
+        .map((row) => row.id),
+    );
+    checkedKeys.value = checkedKeys.value.filter(
+      (id) => !unavailable.has(Number(id)),
+    );
     pagination.total = result.total;
     pagination.current = result.pageNum;
     pagination.pageSize = result.pageSize;
@@ -178,6 +205,7 @@ function handleTableChange(pag: TablePaginationConfig) {
 
 function openCreate() {
   editing.value = null;
+  previewValid.value = false;
   previewTip.value = '';
   deductDetail.value = '';
   Object.assign(formState, {
@@ -225,7 +253,27 @@ async function approveAdjust(record: SalaryVO) {
 }
 
 async function applyPreview() {
-  if (editing.value || !formState.employeeId || !formState.salaryMonth) {
+  const sequence = ++previewSequence;
+  actualPreview.value = '';
+  previewValid.value = false;
+  previewTip.value = '';
+  deductDetail.value = '';
+  Object.assign(formState, {
+    baseSalary: 0,
+    bonus: 0,
+    deduction: 0,
+    positionId: undefined,
+    seniorityPay: 0,
+    seniorityYears: undefined,
+    taskBonus: 0,
+  });
+  previewLoading.value = false;
+  if (
+    !modalOpen.value ||
+    editing.value ||
+    !formState.employeeId ||
+    !formState.salaryMonth
+  ) {
     return;
   }
   previewLoading.value = true;
@@ -234,6 +282,9 @@ async function applyPreview() {
       employeeId: formState.employeeId,
       salaryMonth: formState.salaryMonth.format('YYYY-MM'),
     });
+    if (sequence !== previewSequence) return;
+    actualPreview.value = Number(preview.actualSalary).toFixed(2);
+    previewValid.value = true;
     formState.baseSalary = Number(preview.baseSalary ?? 0);
     formState.seniorityPay = Number(preview.seniorityPay ?? 0);
     formState.seniorityYears = preview.seniorityYears;
@@ -246,18 +297,18 @@ async function applyPreview() {
     if (preview.tip) {
       message.warning(preview.tip);
     }
+  } catch {
+    if (sequence === previewSequence) {
+      previewTip.value = '预核算失败，请核对员工在职日期和薪资月份。';
+    }
   } finally {
-    previewLoading.value = false;
+    if (sequence === previewSequence) previewLoading.value = false;
   }
 }
 
 watch(
   () => [formState.employeeId, formState.salaryMonth, modalOpen.value] as const,
-  ([employeeId, salaryMonth, open]) => {
-    if (open && !editing.value && employeeId && salaryMonth) {
-      applyPreview();
-    }
-  },
+  () => void applyPreview(),
 );
 
 async function handleSubmit() {
@@ -265,21 +316,21 @@ async function handleSubmit() {
     message.warning('请选择员工和月份');
     return;
   }
-  if (editing.value) {
+  if (editing.value || !previewValid.value || previewLoading.value) {
     return;
   }
   await createSalary({
-      baseSalary: formState.baseSalary,
-      bonus: formState.bonus,
-      deduction: formState.deduction,
-      employeeId: formState.employeeId,
-      positionId: formState.positionId,
-      remark: formState.remark || undefined,
-      salaryMonth: formState.salaryMonth.format('YYYY-MM'),
-      seniorityPay: formState.seniorityPay,
-      seniorityYears: formState.seniorityYears,
-      taskBonus: formState.taskBonus,
-    });
+    baseSalary: formState.baseSalary,
+    bonus: formState.bonus,
+    deduction: formState.deduction,
+    employeeId: formState.employeeId,
+    positionId: formState.positionId,
+    remark: formState.remark || undefined,
+    salaryMonth: formState.salaryMonth.format('YYYY-MM'),
+    seniorityPay: formState.seniorityPay,
+    seniorityYears: formState.seniorityYears,
+    taskBonus: formState.taskBonus,
+  });
   message.success('已按规则生成并锁定');
   modalOpen.value = false;
   await loadData();
@@ -314,7 +365,7 @@ async function batchGenerateMonth() {
   const month = dayjs().subtract(1, 'month').format('YYYY-MM');
   Modal.confirm({
     title: '按月批量生成薪资',
-    content: `将为全部在职员工生成 ${month} 薪资（已有记录自动跳过），是否继续？`,
+    content: `将为 ${month} 期间在职的员工生成薪资，含当月在职后离职或退休的员工。已有记录自动跳过，是否继续？`,
     onOk: async () => {
       const result = await generateSalaryBatch({ salaryMonth: month });
       const ok = result?.success ?? 0;
@@ -444,7 +495,9 @@ onMounted(async () => {
           >
             批量删除
           </Button>
-          <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+          <Tag v-if="checkedCount > 0" color="blue">
+            已勾选 {{ checkedCount }}
+          </Tag>
           <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
             取消选择
           </Button>
@@ -475,17 +528,21 @@ onMounted(async () => {
             <template v-else-if="column.key === 'action'">
               <Space v-if="canManageSalary">
                 <Button
-                  v-if="record.adjustPending !== 1"
+                  v-if="canChangeSalary(record)"
                   size="small"
                   type="link"
-                  @click="openAdjust(record as any, 'request')"
+                  @click="openAdjust(record as SalaryVO, 'request')"
                 >
                   申请重算
                 </Button>
                 <Popconfirm
-                  v-if="canPayrollManager && record.adjustPending === 1"
+                  v-if="
+                    canPayrollManager &&
+                    record.status === 0 &&
+                    record.adjustPending === 1
+                  "
                   title="按当前规则重算并保留旧版本？"
-                  @confirm="approveAdjust(record as any)"
+                  @confirm="approveAdjust(record as SalaryVO)"
                 >
                   <Button size="small" type="link">同意重算</Button>
                 </Popconfirm>
@@ -494,21 +551,21 @@ onMounted(async () => {
                   danger
                   size="small"
                   type="link"
-                  @click="openAdjust(record as any, 'reject')"
+                  @click="openAdjust(record as SalaryVO, 'reject')"
                 >
                   驳回
                 </Button>
                 <Popconfirm
-                  v-if="record.status === 0"
+                  v-if="canChangeSalary(record)"
                   title="确认发放该薪资？"
-                  @confirm="handlePay(record as any)"
+                  @confirm="handlePay(record as SalaryVO)"
                 >
                   <Button size="small" type="link">发放</Button>
                 </Popconfirm>
                 <Popconfirm
-                  v-if="canPayrollManager && record.status === 0"
+                  v-if="canPayrollManager && canChangeSalary(record)"
                   title="确定删除？"
-                  @confirm="handleDelete(record as any)"
+                  @confirm="handleDelete(record as SalaryVO)"
                 >
                   <Button danger size="small" type="link">删除</Button>
                 </Popconfirm>
@@ -568,7 +625,7 @@ onMounted(async () => {
                 v-if="canPayrollManager"
                 size="small"
                 type="link"
-                @click="saveRule(record as any)"
+                @click="saveRule(record as AttendanceDeductRuleVO)"
               >
                 保存
               </Button>
@@ -604,7 +661,9 @@ onMounted(async () => {
                 v-if="canPayrollManager"
                 size="small"
                 type="link"
-                @click="saveStatutory(record as any)"
+                @click="
+                  saveStatutory(record as { rate: number; ruleCode: string })
+                "
               >
                 保存
               </Button>
@@ -617,6 +676,7 @@ onMounted(async () => {
     <Modal
       v-model:open="modalOpen"
       :confirm-loading="previewLoading"
+      :ok-button-props="{ disabled: !previewValid || previewLoading }"
       title="按规则生成薪资"
       width="560px"
       @ok="handleSubmit"
