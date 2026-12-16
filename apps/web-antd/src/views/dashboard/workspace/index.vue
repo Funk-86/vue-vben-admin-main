@@ -108,7 +108,7 @@ const statCards = computed(() => {
   return [
     {
       color: '#ff4d4f',
-      show: showTaskPanel.value,
+      show: showTaskPanel.value && showManagerStats.value,
       title: '逾期任务',
       value: taskStats.value.overdueCount,
     },
@@ -341,6 +341,12 @@ onMounted(() => {
         <Col :lg="14" :xs="24">
           <Card v-if="showTaskPanel || showManagerStats" title="我的待办">
             <template #extra>
+              <span
+                v-if="!showManagerStats && taskStats.overdueCount > 0"
+                class="mr-3 text-sm text-red-500"
+              >
+                逾期 {{ taskStats.overdueCount }} 项
+              </span>
               <RouterLink v-if="currentTodo === 'approval'" to="/hr/todo">
                 进入审批中心 →
               </RouterLink>
