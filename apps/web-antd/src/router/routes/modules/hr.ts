@@ -33,6 +33,7 @@ const routes: RouteRecordRaw[] = [
           authority: ROLE_ALL,
           icon: 'lucide:inbox',
           title: '审批待办',
+          fullPathKey: false,
         },
       },
     ],

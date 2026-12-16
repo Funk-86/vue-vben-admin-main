@@ -1,10 +1,12 @@
 <script lang="ts" setup>
-import type { DashboardStats } from '#/api/hr/dashboard';
-import type { TaskTodoStatsVO, TaskVO } from '#/api/hr/task';
 import type { WorkbenchQuickNavItem } from '@vben/common-ui';
 
-import { computed, onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import type { DashboardStats } from '#/api/hr/dashboard';
+import type { TaskTodoStatsVO, TaskVO } from '#/api/hr/task';
+import type { WfTodoVO } from '#/api/hr/workflow';
+
+import { computed, onMounted, ref, watch } from 'vue';
+import { RouterLink, useRouter } from 'vue-router';
 
 import { WorkbenchHeader, WorkbenchQuickNav } from '@vben/common-ui';
 import { preferences } from '@vben/preferences';
@@ -19,15 +21,13 @@ import {
   Row,
   Spin,
   Statistic,
+  Tabs,
   Tag,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
-import {
-  getDashboardStats,
-  getMyTaskStats,
-  getMyTodoTasks,
-} from '#/api/hr';
+import { getDashboardStats, getMyTaskStats, getMyTodoTasks } from '#/api/hr';
+import { getWorkflowTodos } from '#/api/hr/workflow';
 import {
   TASK_ASSIGNEE_STATUS_MAP,
   TASK_PRIORITY_MAP,
@@ -36,10 +36,17 @@ import {
   hasAnyRole,
   isPureSuperAdmin,
   ROLE_ALL,
+  ROLE_HR_COMP,
   ROLE_HR_STAFF,
   ROLE_MANAGER_UP,
   ROLE_NAME_MAP,
 } from '#/views/hr/roles';
+import {
+  formatTime,
+  pendingCount,
+  refreshPendingCount,
+  useRefreshOnReturn,
+} from '#/views/hr/todo/workflow-state';
 
 import AttendanceCalendar from './AttendanceCalendar.vue';
 
@@ -48,6 +55,7 @@ const router = useRouter();
 
 const loading = ref(false);
 const stats = ref<DashboardStats>();
+const approvals = ref<WfTodoVO[]>([]);
 const taskStats = ref<TaskTodoStatsVO>({ overdueCount: 0, todoCount: 0 });
 const todoTasks = ref<TaskVO[]>([]);
 
@@ -77,9 +85,20 @@ const greeting = computed(() => {
 
 const recentTodos = computed(() => todoTasks.value.slice(0, 5));
 
-/** 页头：待办 / 项目（预留）/ 团队（本部门人数） */
+const approvalCount = computed(() =>
+  showManagerStats.value ? pendingCount.value : 0,
+);
+const totalTodos = computed(
+  () => taskStats.value.todoCount + approvalCount.value,
+);
+const selectedTodo = ref<'approval' | 'task'>();
+const currentTodo = computed(() => {
+  if (!showManagerStats.value) return 'task';
+  if (!showTaskPanel.value) return 'approval';
+  return selectedTodo.value ?? (approvalCount.value > 0 ? 'approval' : 'task');
+});
 const headerStats = computed(() => [
-  { label: '待办', value: String(taskStats.value.todoCount) },
+  { label: '待办', value: String(totalTodos.value) },
   { label: '项目', value: String(stats.value?.projectCount ?? 0) },
   { label: '团队', value: String(stats.value?.teamCount ?? 0) },
 ]);
@@ -87,12 +106,6 @@ const headerStats = computed(() => [
 const statCards = computed(() => {
   const data = stats.value;
   return [
-    {
-      color: '#1677ff',
-      show: showTaskPanel.value,
-      title: '我的待办任务',
-      value: taskStats.value.todoCount,
-    },
     {
       color: '#ff4d4f',
       show: showTaskPanel.value,
@@ -118,15 +131,9 @@ const statCards = computed(() => {
       value: data?.newHiresThisMonth ?? 0,
     },
     {
-      color: '#722ed1',
-      show: showManagerStats.value,
-      title: '待审批事项',
-      value: data?.pendingLeaveCount ?? 0,
-    },
-    {
       color: '#eb2f96',
-      show: showHrStats.value,
-      title: '待发薪资',
+      show: hasAnyRole(userRoles.value, ROLE_HR_COMP),
+      title: '本月待发薪资',
       value: data?.pendingSalaryCount ?? 0,
     },
   ].filter((item) => item.show);
@@ -249,15 +256,31 @@ function navTo(item: WorkbenchQuickNavItem) {
   }
 }
 
-function goLeaveApproval() {
-  router.push('/hr/leave');
+let approvalRequest = 0;
+async function loadApprovals() {
+  if (!showManagerStats.value) return;
+  const request = ++approvalRequest;
+  const page = await getWorkflowTodos({
+    pageNum: 1,
+    pageSize: 5,
+    scope: 'pending',
+  });
+  if (request === approvalRequest) approvals.value = page.records || [];
+}
+watch(pendingCount, () => void loadApprovals());
+
+function selectTodo(value: number | string) {
+  if (value === 'approval' || value === 'task') selectedTodo.value = value;
 }
 
-function goTaskPage() {
-  router.push('/hr/task');
-}
-
-onMounted(loadStats);
+useRefreshOnReturn(() =>
+  Promise.all([loadApprovals(), refreshPendingCount(), loadStats()]),
+);
+onMounted(() => {
+  void loadStats();
+  void loadApprovals();
+  void refreshPendingCount();
+});
 </script>
 
 <template>
@@ -266,7 +289,9 @@ onMounted(loadStats);
       :avatar="userStore.userInfo?.avatar || preferences.app.defaultAvatar"
     >
       <template #title>
-        {{ greeting }}，{{ userStore.userInfo?.realName || '用户' }}，欢迎使用人和云枢企业人事协同管理系统
+        {{ greeting }}，{{
+          userStore.userInfo?.realName || '用户'
+        }}，欢迎使用人和云枢企业人事协同管理系统
       </template>
       <template #description>
         <span v-if="roleLabels">当前角色：{{ roleLabels }}</span>
@@ -293,107 +318,133 @@ onMounted(loadStats);
     </WorkbenchHeader>
 
     <Spin :spinning="loading">
-      <Row v-if="statCards.length" :gutter="[16, 16]" class="mt-2">
-        <Col v-for="item in statCards" :key="item.title" :lg="4" :md="8" :xs="12">
-          <Card :body-style="{ padding: '20px' }" class="h-full">
-            <Statistic
-              :title="item.title"
-              :value="item.value"
-              :value-style="{ color: item.color, fontWeight: 600 }"
-            />
-          </Card>
-        </Col>
-      </Row>
+      <div
+        v-if="statCards.length"
+        class="mt-4 grid gap-4"
+        style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr))"
+      >
+        <Card
+          v-for="item in statCards"
+          :key="item.title"
+          :body-style="{ padding: '20px' }"
+          class="h-full"
+        >
+          <Statistic
+            :title="item.title"
+            :value="item.value"
+            :value-style="{ color: item.color, fontWeight: 600 }"
+          />
+        </Card>
+      </div>
 
       <Row :gutter="16" class="mt-4">
         <Col :lg="14" :xs="24">
-          <Card
-            v-if="showTaskPanel"
-            title="我的任务待办"
-          >
+          <Card v-if="showTaskPanel || showManagerStats" title="我的待办">
             <template #extra>
-              <a @click="goTaskPage">全部任务 →</a>
+              <RouterLink v-if="currentTodo === 'approval'" to="/hr/todo">
+                进入审批中心 →
+              </RouterLink>
+              <RouterLink v-else to="/hr/task">全部任务 →</RouterLink>
             </template>
-            <template v-if="recentTodos.length">
-              <List item-layout="horizontal" :data-source="recentTodos">
-                <template #renderItem="{ item }">
-                  <List.Item>
-                    <List.Item.Meta>
-                      <template #title>
-                        <div class="flex flex-wrap items-center gap-2">
-                          <span>{{ item.title }}</span>
-                          <Tag
-                            v-if="item.overdue"
-                            color="error"
-                          >
-                            逾期
-                          </Tag>
-                          <Tag :color="priorityColor(item.priority)">
-                            {{ TASK_PRIORITY_MAP[item.priority ?? 2] ?? '中' }}
-                          </Tag>
-                          <Tag>
-                            {{
-                              TASK_ASSIGNEE_STATUS_MAP[item.myStatus ?? 0] ??
-                              '待接收'
-                            }}
-                          </Tag>
-                        </div>
-                      </template>
-                      <template #description>
-                        <span>
-                          截止：
-                          {{
-                            item.dueTime
-                              ? dayjs(item.dueTime).format('YYYY-MM-DD HH:mm')
-                              : '未设置'
-                          }}
-                          · 创建人：{{ item.creatorName || '-' }}
-                        </span>
-                      </template>
-                    </List.Item.Meta>
-                    <div class="w-28">
-                      <Progress
-                        :percent="item.myProgress ?? item.progress ?? 0"
-                        :stroke-color="
-                          progressColor(item.myProgress ?? item.progress ?? 0)
-                        "
-                        size="small"
-                      />
-                    </div>
-                  </List.Item>
-                </template>
-              </List>
-            </template>
-            <Empty v-else description="暂无待办任务" />
-          </Card>
-
-          <div v-if="showCalendar" :class="{ 'mt-4': showTaskPanel }">
-            <AttendanceCalendar />
-          </div>
-
-          <Card
-            v-if="showManagerStats"
-            :class="{ 'mt-4': showCalendar || showTaskPanel }"
-            title="待办：待审批请假"
-          >
-            <template v-if="stats?.pendingLeaves?.length">
-              <List item-layout="horizontal" :data-source="stats.pendingLeaves">
+            <Tabs
+              v-if="showTaskPanel && showManagerStats"
+              :active-key="currentTodo"
+              size="small"
+              @change="selectTodo"
+            >
+              <Tabs.TabPane
+                key="approval"
+                :tab="`待我审批 (${approvalCount})`"
+              />
+              <Tabs.TabPane
+                key="task"
+                :tab="`项目任务 (${taskStats.todoCount})`"
+              />
+            </Tabs>
+            <template v-if="currentTodo === 'approval'">
+              <List
+                v-if="approvals.length"
+                item-layout="horizontal"
+                :data-source="approvals"
+              >
                 <template #renderItem="{ item }">
                   <List.Item>
                     <List.Item.Meta
-                      :description="`${item.leaveType} · ${item.days} 天 · ${item.startTime} ~ ${item.endTime}`"
-                      :title="`${item.employeeName}：${item.reason}`"
+                      :title="
+                        [item.subjectName, item.title]
+                          .filter(Boolean)
+                          .join(' · ')
+                      "
+                      :description="
+                        [
+                          item.nodeCode === 'MANAGER'
+                            ? '直属上级初审'
+                            : '人事终审',
+                          formatTime(item.createdAt),
+                        ].join(' · ')
+                      "
                     />
-                    <Tag color="orange">待审批</Tag>
+                    <RouterLink :to="item.link">查看申请</RouterLink>
                   </List.Item>
                 </template>
               </List>
-              <div class="mt-3 text-right">
-                <a @click="goLeaveApproval">前往审批 →</a>
-              </div>
+              <Empty v-else description="暂无待审批事项" />
             </template>
-            <Empty v-else description="暂无待审批请假" />
+            <template v-else>
+              <template v-if="recentTodos.length">
+                <List item-layout="horizontal" :data-source="recentTodos">
+                  <template #renderItem="{ item }">
+                    <List.Item>
+                      <List.Item.Meta>
+                        <template #title>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span>{{ item.title }}</span>
+                            <Tag v-if="item.overdue" color="error"> 逾期 </Tag>
+                            <Tag :color="priorityColor(item.priority)">
+                              {{
+                                TASK_PRIORITY_MAP[item.priority ?? 2] ?? '中'
+                              }}
+                            </Tag>
+                            <Tag>
+                              {{
+                                TASK_ASSIGNEE_STATUS_MAP[item.myStatus ?? 0] ??
+                                '待接收'
+                              }}
+                            </Tag>
+                          </div>
+                        </template>
+                        <template #description>
+                          <span>
+                            截止：
+                            {{
+                              item.dueTime
+                                ? dayjs(item.dueTime).format('YYYY-MM-DD HH:mm')
+                                : '未设置'
+                            }}
+                            · 创建人：{{ item.creatorName || '-' }}
+                          </span>
+                        </template>
+                      </List.Item.Meta>
+                      <div class="w-28">
+                        <Progress
+                          :percent="item.myProgress ?? item.progress ?? 0"
+                          :stroke-color="
+                            progressColor(item.myProgress ?? item.progress ?? 0)
+                          "
+                          size="small"
+                        />
+                      </div>
+                    </List.Item>
+                  </template>
+                </List>
+              </template>
+              <Empty v-else description="暂无待办任务" />
+            </template>
           </Card>
+
+          <div v-if="showCalendar" class="mt-4">
+            <AttendanceCalendar />
+          </div>
         </Col>
 
         <Col :lg="10" :xs="24">

@@ -23,3 +23,32 @@ export function createContract(data: any) {
 export function renewContract(id: number, data: any) {
   return requestClient.post(`/contracts/${id}/renew`, data);
 }
+
+export interface ContractRenewVO {
+  id: number;
+  contractId: number;
+  employeeId: number;
+  newEndDate: string;
+  effectiveDate: string;
+  createdAt: string;
+  status: number;
+  workflow: {
+    cancellableByMe: boolean;
+    effectiveByMe: boolean;
+    effectNote?: string;
+  };
+}
+
+export function listContractRenews(contractId: number) {
+  return requestClient.get<ContractRenewVO[]>('/contracts/renews', {
+    params: { contractId },
+  });
+}
+
+export function cancelContractRenew(id: number) {
+  return requestClient.post(`/contracts/renews/${id}/cancel`);
+}
+
+export function effectContractRenew(id: number) {
+  return requestClient.post(`/contracts/renews/${id}/effect`);
+}

@@ -4,6 +4,7 @@ import { requestClient } from '#/api/request';
 
 export interface OvertimeRequestVO {
   actionableByMe?: boolean;
+  currentTaskId?: number;
   cancellableByMe?: boolean;
   currentAssigneeHint?: string;
   currentNodeLabel?: string;
@@ -23,6 +24,7 @@ export interface OvertimeRequestVO {
 
 export interface AttendanceAppealVO {
   actionableByMe?: boolean;
+  currentTaskId?: number;
   cancellableByMe?: boolean;
   currentAssigneeHint?: string;
   currentNodeLabel?: string;
@@ -44,6 +46,7 @@ export interface AttendanceAppealVO {
 
 export interface FieldWorkRequestVO {
   actionableByMe?: boolean;
+  currentTaskId?: number;
   cancellableByMe?: boolean;
   currentAssigneeHint?: string;
   currentNodeLabel?: string;

@@ -23,6 +23,7 @@ export interface DepartmentVO {
   id: number;
   leaderId?: number;
   leaderName?: string;
+  leaderActive?: boolean;
   parentId: number;
   sortOrder?: number;
   status: number;
@@ -45,7 +46,6 @@ export interface EmployeeCreateParams {
   employmentType?: number;
   gender?: number;
   hireDate: string;
-  managerEmployeeId?: null | number;
   name: string;
   password: string;
   phone?: string;
@@ -61,7 +61,6 @@ export interface EmployeeUpdateParams {
   employmentType?: number;
   gender?: number;
   /** 直属上级；传 null 表示改为由部门负责人审批 */
-  managerEmployeeId?: null | number;
   name?: string;
   /** 仅超级管理员可传，用于重置登录密码 */
   password?: string;
@@ -126,6 +125,7 @@ export interface LeaveTypeVO {
 
 export interface LeaveRequestVO {
   actionableByMe?: boolean;
+  currentTaskId?: number;
   cancellableByMe?: boolean;
   currentAssigneeHint?: string;
   currentNodeLabel?: string;

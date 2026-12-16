@@ -38,20 +38,25 @@ import {
   stopRetirePay,
 } from '#/api/hr/retire';
 import {
+  mapLabel,
   PAYMENT_STATUS_COLOR,
   PAYMENT_STATUS_MAP,
   RETIRE_STATUS_COLOR,
   RETIRE_STATUS_MAP,
-  mapLabel,
   statusTagColor,
 } from '#/views/hr/constants';
 import {
+  hasAnyRole,
   ROLE_HR_COMP,
   ROLE_HR_ER,
-  hasAnyRole,
   useHrAccess,
 } from '#/views/hr/roles';
 import { hrTablePagination } from '#/views/hr/table-utils';
+import {
+  useRefreshOnReturn,
+  workflowChanged,
+} from '#/views/hr/todo/workflow-state';
+import WorkflowDrawer from '#/views/hr/todo/WorkflowDrawer.vue';
 
 import '#/views/hr/hr-common.css';
 
@@ -60,6 +65,7 @@ const { userRoles } = useHrAccess();
 const canEr = computed(() => hasAnyRole(userRoles.value, ROLE_HR_ER));
 const canComp = computed(() => hasAnyRole(userRoles.value, ROLE_HR_COMP));
 
+const drawer = ref<InstanceType<typeof WorkflowDrawer>>();
 const records = ref<any[]>([]);
 const grades = ref<any[]>([]);
 const payments = ref<any[]>([]);
@@ -112,7 +118,7 @@ const paymentColumns = computed(() => {
 });
 
 function employeeLabel(id?: number) {
-  if (id == null) return '-';
+  if (id === undefined || id === null) return '-';
   return employeeOptions.value.find((o) => o.value === id)?.label ?? String(id);
 }
 
@@ -132,7 +138,11 @@ function unwrapResultData(raw: unknown): unknown {
 function asCount(raw: unknown): number {
   const data = unwrapResultData(raw);
   if (typeof data === 'number' && Number.isFinite(data)) return data;
-  if (typeof data === 'string' && data.trim() && Number.isFinite(Number(data))) {
+  if (
+    typeof data === 'string' &&
+    data.trim() &&
+    Number.isFinite(Number(data))
+  ) {
     return Number(data);
   }
   if (data && typeof data === 'object') {
@@ -170,7 +180,7 @@ async function load() {
 
 async function submit() {
   if (!form.employeeId || !form.retireDate) {
-    message.warning(!form.employeeId ? '请选择员工' : '请选择退休日');
+    message.warning(form.employeeId ? '请选择退休日' : '请选择员工');
     return;
   }
   await createRetire({
@@ -178,6 +188,7 @@ async function submit() {
     reason: form.reason,
     retireDate: form.retireDate.format('YYYY-MM-DD'),
   });
+  workflowChanged();
   message.success('已提交退休审批');
   open.value = false;
   await load();
@@ -186,18 +197,22 @@ async function submit() {
 async function genPay() {
   const m = dayjs().format('YYYY-MM');
   const n = asCount(await generatePensionPayments(m));
-  message.success(n > 0 ? `已生成 ${n} 条发放单` : '本月无可发放记录（需退休单已生效）');
+  message.success(
+    n > 0 ? `已生成 ${n} 条发放单` : '本月无可发放记录（需退休单已生效）',
+  );
   await load();
 }
 
 async function doEffect(id: number) {
   await effectRetire(id);
+  workflowChanged();
   message.success('已生效');
   await load();
 }
 
 async function doCancel(id: number) {
   await cancelRetire(id);
+  workflowChanged();
   message.success('已撤销');
   await load();
 }
@@ -258,6 +273,7 @@ async function doMarkPaid(id: number) {
   await load();
 }
 
+useRefreshOnReturn(load);
 onMounted(async () => {
   await loadEmployees();
   await load();
@@ -267,15 +283,17 @@ onMounted(async () => {
 <template>
   <Page description="退休办理与退休金档位 / 发放台账" title="退休管理">
     <div class="mb-3 text-sm text-gray-500">
-      员工关系负责发起与生效；薪酬专员负责退休金档与发放。退休审批链路为「直属经理 →
-      员工关系」，请用对应账号在「审批待办」处理。
+      员工关系专员负责发起和办理退休，薪酬专员维护退休金档位和发放台账。点击审批详情可查看当前经办人。
     </div>
     <div class="mb-4 flex flex-wrap items-center gap-3">
       <Button v-if="canEr" type="primary" @click="open = true">发起退休</Button>
-      <Button v-if="canComp" type="primary" @click="genPay">生成本月退休金</Button>
+      <Button v-if="canComp" type="primary" @click="genPay">
+        生成本月退休金
+      </Button>
       <Button v-if="canEr || canComp" @click="goTodo">审批待办</Button>
     </div>
 
+    <WorkflowDrawer ref="drawer" @changed="load" />
     <h3 class="mb-3 text-base font-medium">退休单</h3>
     <Table
       class="mb-8"
@@ -297,36 +315,32 @@ onMounted(async () => {
           {{ employeeLabel(record.employeeId) }}
         </template>
         <template v-else-if="column.dataIndex === 'status'">
-          <Tag :color="statusTagColor(RETIRE_STATUS_COLOR, record.status)">
+          <Tag v-if="record.workflow?.effectNote" color="red">生效失败</Tag>
+          <Tag
+            v-else
+            :color="statusTagColor(RETIRE_STATUS_COLOR, record.status)"
+          >
             {{ mapLabel(RETIRE_STATUS_MAP, record.status) }}
           </Tag>
         </template>
         <template v-else-if="column.key === 'a'">
-          <Space>
+          <Space wrap>
             <Button
-              v-if="canEr && record.status === 0"
               size="small"
               type="link"
-              @click="goTodo"
+              @click="drawer?.open('RETIRE', record.id)"
             >
-              去审批
-            </Button>
-            <span
-              v-else-if="canComp && record.status === 0"
-              class="text-xs text-gray-400"
-            >
-              待经理/员工关系审批
-            </span>
-            <Button
-              v-if="canEr && record.status === 1"
-              size="small"
-              type="link"
-              @click="doEffect(record.id)"
-            >
-              立即生效
+              审批详情
             </Button>
             <Popconfirm
-              v-if="canEr && (record.status === 0 || record.status === 1)"
+              v-if="record.workflow?.effectiveByMe"
+              title="确认立即办理退休并停用该员工账号？"
+              @confirm="doEffect(record.id)"
+            >
+              <Button size="small" type="link">立即生效</Button>
+            </Popconfirm>
+            <Popconfirm
+              v-if="record.workflow?.cancellableByMe"
               title="确定撤销该退休单？"
               @confirm="doCancel(record.id)"
             >
@@ -397,7 +411,10 @@ onMounted(async () => {
             <Button size="small" type="link" @click="openGrade(record)">
               编辑
             </Button>
-            <Popconfirm title="确认删除该档位？" @confirm="removeGrade(record.id)">
+            <Popconfirm
+              title="确认删除该档位？"
+              @confirm="removeGrade(record.id)"
+            >
               <Button danger size="small" type="link">删除</Button>
             </Popconfirm>
           </Space>
@@ -473,10 +490,18 @@ onMounted(async () => {
     >
       <Form layout="vertical">
         <Form.Item label="工龄下限（含）" required>
-          <InputNumber v-model:value="gradeForm.minYears" :min="0" class="w-full" />
+          <InputNumber
+            v-model:value="gradeForm.minYears"
+            :min="0"
+            class="w-full"
+          />
         </Form.Item>
         <Form.Item label="工龄上限（不含）" required>
-          <InputNumber v-model:value="gradeForm.maxYears" :min="1" class="w-full" />
+          <InputNumber
+            v-model:value="gradeForm.maxYears"
+            :min="1"
+            class="w-full"
+          />
         </Form.Item>
         <Form.Item label="月金额" required>
           <InputNumber

@@ -35,7 +35,6 @@ import {
   deleteEmployee,
   downloadEmployeeImportTemplate,
   exportEmployeesExcel,
-  fetchAllEmployees,
   getDepartmentTree,
   getEmployees,
   getPositionsByDept,
@@ -44,12 +43,14 @@ import {
   updateEmployee,
 } from '#/api/hr';
 import AvatarUpload from '#/components/avatar-upload/index.vue';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import {
+  EMPLOYEE_STATUS_COLOR,
   EMPLOYEE_STATUS_MAP,
   EMPLOYMENT_TYPE_MAP,
   flattenDepartmentOptions,
+  flattenDepartments,
   GENDER_MAP,
-  EMPLOYEE_STATUS_COLOR,
   statusTagColor,
 } from '#/views/hr/constants';
 import {
@@ -58,12 +59,12 @@ import {
   ROLE_NAME_MAP,
   useHrAccess,
 } from '#/views/hr/roles';
-import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import {
   asSelectNumber,
   hrTablePagination,
   onTablePageChange,
 } from '#/views/hr/table-utils';
+import { useRefreshOnReturn } from '#/views/hr/todo/workflow-state';
 import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
@@ -110,7 +111,6 @@ const loading = ref(false);
 const list = ref<EmployeeVO[]>([]);
 const deptTree = ref<DepartmentVO[]>([]);
 const positions = ref<PositionVO[]>([]);
-const staffList = ref<EmployeeVO[]>([]);
 const modalOpen = ref(false);
 const editing = ref<EmployeeVO | null>(null);
 const editingAvatar = ref('');
@@ -131,7 +131,6 @@ const formState = reactive({
   employmentType: 1,
   gender: 1,
   hireDate: undefined as dayjs.Dayjs | undefined,
-  managerEmployeeId: undefined as number | undefined,
   name: '',
   password: '',
   phone: '',
@@ -159,6 +158,17 @@ const roleOptions = computed(() =>
 );
 
 const deptOptions = computed(() => flattenDepartmentOptions(deptTree.value));
+const availableDepartments = computed(() => {
+  const active = new Set(
+    flattenDepartments(deptTree.value)
+      .filter((d) => d.status === 1)
+      .map((d) => d.id),
+  );
+  return deptOptions.value.filter(
+    (option) =>
+      active.has(option.value) || option.value === editing.value?.deptId,
+  );
+});
 
 const statusOptions = Object.entries(EMPLOYEE_STATUS_MAP)
   .filter(([val]) => Number(val) !== 4)
@@ -174,17 +184,23 @@ const positionOptions = computed(() =>
   })),
 );
 
-const managerOptions = computed(() =>
-  staffList.value
-    .filter(
-      (emp) =>
-        emp.id !== editing.value?.id && emp.status !== 3 && emp.status !== 4,
-    )
-    .map((emp) => ({
-      label: `${emp.name}（${emp.empNo}${emp.deptName ? ` · ${emp.deptName}` : ''}）`,
-      value: emp.id,
-    })),
-);
+function resolveManagerDisplay(): string {
+  if (!formState.deptId) return '请先选择部门';
+  const all = new Map(
+    flattenDepartments(deptTree.value).map((dept) => [dept.id, dept]),
+  );
+  let dept = all.get(formState.deptId);
+  const visited = new Set<number>();
+  while (dept && !visited.has(dept.id)) {
+    visited.add(dept.id);
+    if (dept.leaderActive && dept.leaderId !== editing.value?.id) {
+      return [dept.leaderName, dept.deptName].filter(Boolean).join(' · ');
+    }
+    dept = all.get(dept.parentId);
+  }
+  return '无可用上级，转对应人事终审';
+}
+const managerDisplay = computed(resolveManagerDisplay);
 
 const columns = [
   { dataIndex: 'avatar', key: 'avatar', title: '头像', width: 72 },
@@ -192,7 +208,12 @@ const columns = [
   { dataIndex: 'name', key: 'name', title: '姓名', width: 100 },
   { dataIndex: 'deptName', key: 'deptName', title: '部门' },
   { dataIndex: 'positionName', key: 'positionName', title: '岗位' },
-  { dataIndex: 'managerName', key: 'managerName', title: '直属上级', width: 120 },
+  {
+    dataIndex: 'managerName',
+    key: 'managerName',
+    title: '直属上级',
+    width: 120,
+  },
   { dataIndex: 'roleCode', key: 'roleCode', title: '角色', width: 110 },
   { dataIndex: 'gender', key: 'gender', title: '性别', width: 70 },
   { dataIndex: 'phone', key: 'phone', title: '手机号', width: 130 },
@@ -204,16 +225,16 @@ async function loadDepts() {
   deptTree.value = await getDepartmentTree();
 }
 
-async function loadStaff() {
-  staffList.value = await fetchAllEmployees();
-}
-
 async function loadPositions(deptId?: number) {
   if (!deptId) {
     positions.value = [];
     return;
   }
-  positions.value = await getPositionsByDept(deptId);
+  const options = await getPositionsByDept(deptId);
+  if (deptId === formState.deptId)
+    positions.value = options.filter(
+      (p) => p.deptId === deptId && p.status === 1,
+    );
 }
 
 async function loadData(page?: { current: number; pageSize: number }) {
@@ -253,7 +274,6 @@ async function openCreate() {
     employmentType: 1,
     gender: 1,
     hireDate: dayjs(),
-    managerEmployeeId: undefined,
     name: '',
     password: '',
     phone: '',
@@ -264,13 +284,13 @@ async function openCreate() {
   });
   positions.value = [];
   modalOpen.value = true;
-  await loadStaff();
 }
 
 async function openEdit(record: EmployeeVO) {
   editing.value = record;
-  editingAvatar.value = record.avatar ?? '';
+  formState.deptId = record.deptId;
   await loadPositions(record.deptId);
+  editingAvatar.value = record.avatar ?? '';
   Object.assign(formState, {
     deptId: record.deptId,
     email: record.email ?? '',
@@ -278,7 +298,6 @@ async function openEdit(record: EmployeeVO) {
     employmentType: record.employmentType ?? 1,
     gender: record.gender ?? 1,
     hireDate: record.hireDate ? dayjs(record.hireDate) : dayjs(),
-    managerEmployeeId: record.managerEmployeeId,
     name: record.name,
     password: '',
     phone: record.phone ?? '',
@@ -288,7 +307,6 @@ async function openEdit(record: EmployeeVO) {
     status: record.status ?? 1,
   });
   modalOpen.value = true;
-  await loadStaff();
 }
 
 async function onDeptChange(value: unknown) {
@@ -327,7 +345,6 @@ async function handleSubmit() {
     gender: formState.gender,
     hireDate: formState.hireDate.format('YYYY-MM-DD'),
     name: formState.name,
-    managerEmployeeId: formState.managerEmployeeId ?? null,
     phone: formState.phone || undefined,
     positionId: formState.positionId,
     status: formState.status,
@@ -477,6 +494,7 @@ async function handleImportExcel(file: File) {
   return false;
 }
 
+useRefreshOnReturn(() => Promise.all([loadDepts(), loadData()]));
 onMounted(async () => {
   await loadDepts();
   await loadData();
@@ -587,7 +605,7 @@ onMounted(async () => {
           <span v-else class="text-gray-400">-</span>
         </template>
         <template v-else-if="column.key === 'managerName'">
-          {{ record.managerName || '未指定' }}
+          {{ record.managerName || '无有效上级' }}
         </template>
         <template v-else-if="column.key === 'roleCode'">
           {{ ROLE_NAME_MAP[record.roleCode] || record.roleCode || '-' }}
@@ -699,7 +717,7 @@ onMounted(async () => {
           <Form.Item label="部门" required>
             <Select
               v-model:value="formState.deptId"
-              :options="deptOptions"
+              :options="availableDepartments"
               :popup-match-select-width="false"
               class="w-full"
               option-filter-prop="label"
@@ -709,15 +727,10 @@ onMounted(async () => {
             />
           </Form.Item>
           <Form.Item label="直属上级">
-            <Select
-              v-model:value="formState.managerEmployeeId"
-              allow-clear
-              class="w-full"
-              option-filter-prop="label"
-              :options="managerOptions"
-              placeholder="不填则由部门负责人审批"
-              show-search
-            />
+            <Input :value="managerDisplay" readonly />
+            <div class="mt-1 text-xs text-gray-500">
+              由所在部门及上级部门负责人自动确定
+            </div>
           </Form.Item>
           <Form.Item label="岗位" required>
             <Select

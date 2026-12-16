@@ -14,6 +14,7 @@ import {
   markNotificationRead,
 } from '#/api/hr/notification';
 import { hrTablePagination } from '#/views/hr/table-utils';
+import { useRefreshOnReturn } from '#/views/hr/todo/workflow-state';
 
 import '#/views/hr/hr-common.css';
 
@@ -74,6 +75,11 @@ function handleTableChange(pag: { current?: number; pageSize?: number }) {
 }
 
 async function openDetail(record: NotificationVO) {
+  if (record.link?.startsWith('/hr/todo')) {
+    await markRead(record);
+    await router.push(record.link);
+    return;
+  }
   detail.value = record;
   detailOpen.value = true;
   if (record.isRead !== 1) {
@@ -114,6 +120,7 @@ function goLink() {
   void router.push(link);
 }
 
+useRefreshOnReturn(loadData);
 onMounted(() => {
   void loadData();
 });

@@ -22,31 +22,57 @@ import {
 import {
   createDepartment,
   deleteDepartment,
+  getDepartmentLeaders,
   getDepartmentTree,
-  getEmployees,
   updateDepartment,
 } from '#/api/hr';
+import { reconcileWorkflow } from '#/api/hr/workflow';
 import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import {
   COMMON_STATUS,
   COMMON_STATUS_COLOR,
+  flattenDepartmentOptions,
+  flattenDepartments,
   statusTagColor,
 } from '#/views/hr/constants';
-import { useHrAccess } from '#/views/hr/roles';
+import { hasAnyRole, ROLE_HR_SSC, useHrAccess } from '#/views/hr/roles';
+import {
+  useRefreshOnReturn,
+  workflowChanged,
+} from '#/views/hr/todo/workflow-state';
 import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
 
-const { canFeat } = useHrAccess();
+const { canFeat, userRoles } = useHrAccess();
+const syncing = ref(false);
+async function syncApprovers() {
+  if (syncing.value) return;
+  syncing.value = true;
+  try {
+    const count = await reconcileWorkflow();
+    workflowChanged();
+    message.success(
+      count ? `已重新分派 ${count} 条初审待办` : '待办已与部门负责人一致',
+    );
+    await loadData();
+  } finally {
+    syncing.value = false;
+  }
+}
 const canManageOrg = computed(() => canFeat('feat.org.manage'));
 const { checkedCount, checkedKeys, clearChecked, rowSelection } =
   useHrTableSelection();
 const loading = ref(false);
 const treeData = ref<DepartmentVO[]>([]);
+const expandedDepartments = ref<number[]>([]);
+let initialized = false;
 const modalOpen = ref(false);
 const editing = ref<DepartmentVO | null>(null);
 
-const leaderOptions = ref<{ label: string; value: number }[]>([]);
+const leaderOptions = ref<
+  { disabled?: boolean; label: string; value: number }[]
+>([]);
 
 const formState = reactive({
   deptCode: '',
@@ -57,10 +83,27 @@ const formState = reactive({
   status: 1,
 });
 
+const parentOptions = computed(() => {
+  const excluded = new Set(
+    editing.value ? flattenDepartments([editing.value]).map((d) => d.id) : [],
+  );
+  return [
+    { label: '顶级部门', value: 0 },
+    ...flattenDepartmentOptions(treeData.value).filter(
+      (d) => !excluded.has(d.value),
+    ),
+  ];
+});
+
 const columns = [
   { dataIndex: 'deptName', key: 'deptName', title: '部门名称', width: 220 },
   { dataIndex: 'deptCode', key: 'deptCode', title: '部门编码', width: 140 },
-  { dataIndex: 'leaderName', key: 'leaderName', title: '部门负责人', width: 140 },
+  {
+    dataIndex: 'leaderName',
+    key: 'leaderName',
+    title: '部门负责人',
+    width: 140,
+  },
   { dataIndex: 'sortOrder', key: 'sortOrder', title: '排序', width: 80 },
   { dataIndex: 'status', key: 'status', title: '状态', width: 90 },
   { key: 'action', title: '操作', width: 220 },
@@ -70,6 +113,16 @@ async function loadData() {
   loading.value = true;
   try {
     treeData.value = await getDepartmentTree();
+    // Ant Design Vue 会把空的 children 数组也视作可展开节点。
+    for (const node of flattenDepartments(treeData.value)) {
+      if (!node.children?.length) node.children = undefined;
+    }
+    if (!initialized) {
+      expandedDepartments.value = flattenDepartments(treeData.value)
+        .filter((node) => node.children?.length)
+        .map((node) => node.id);
+      initialized = true;
+    }
   } finally {
     loading.value = false;
   }
@@ -86,13 +139,22 @@ function resetForm() {
 }
 
 async function loadLeaderOptions(deptId: number) {
-  const result = await getEmployees({ deptId, pageNum: 1, pageSize: 100 });
-  leaderOptions.value = (result.records ?? [])
-    .filter((emp) => emp.status !== 3 && emp.status !== 4)
-    .map((emp) => ({
-      label: `${emp.name}（${emp.empNo}）`,
-      value: emp.id,
-    }));
+  leaderOptions.value = [];
+  const options = await getDepartmentLeaders(deptId);
+  if (editing.value?.id !== deptId) return;
+  const current = editing.value;
+  leaderOptions.value =
+    current?.leaderId &&
+    !options.some((item) => item.value === current.leaderId)
+      ? [
+          {
+            value: current.leaderId,
+            label: `${current.leaderName || '原负责人'}（不可用，请更换或清空）`,
+            disabled: true,
+          },
+          ...options,
+        ]
+      : options;
 }
 
 function openCreate(parentId = 0) {
@@ -123,13 +185,20 @@ async function handleSubmit() {
     if (editing.value) {
       await updateDepartment(editing.value.id, {
         deptName: formState.deptName,
+        parentId: formState.parentId,
         leaderId: formState.leaderId ?? null,
         sortOrder: formState.sortOrder,
         status: formState.status,
       });
-      message.success('更新成功');
+      workflowChanged();
+      message.success('部门已更新，相关待办已同步');
     } else {
       await createDepartment({ ...formState });
+      if (
+        formState.parentId &&
+        !expandedDepartments.value.includes(formState.parentId)
+      )
+        expandedDepartments.value.push(formState.parentId);
       message.success('创建成功');
     }
     modalOpen.value = false;
@@ -158,14 +227,25 @@ function batchDelete() {
   });
 }
 
+useRefreshOnReturn(loadData);
 onMounted(loadData);
 </script>
 
 <template>
-  <Page description="组织架构部门树维护" title="部门管理">
+  <Page
+    description="部门负责人是本部门员工的直属上级。调整负责人时自动交接待初审的申请，已完成的审批记录保留。"
+    title="部门管理"
+  >
     <div class="mb-4 flex flex-wrap items-center gap-3">
       <Button v-if="canManageOrg" type="primary" @click="openCreate(0)">
         新增根部门
+      </Button>
+      <Button
+        v-if="canManageOrg && hasAnyRole(userRoles, ROLE_HR_SSC)"
+        :loading="syncing"
+        @click="syncApprovers"
+      >
+        同步审批负责人
       </Button>
       <Button
         v-if="canManageOrg"
@@ -185,14 +265,18 @@ onMounted(loadData);
       :data-source="treeData"
       :loading="loading"
       :pagination="false"
-      :row-selection="rowSelection"
+      :row-selection="canManageOrg ? rowSelection : undefined"
       children-column-name="children"
-      default-expand-all-rows
+      v-model:expanded-row-keys="expandedDepartments"
       row-key="id"
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'leaderName'">
-          {{ record.leaderName || '未指定' }}
+          <span v-if="record.leaderActive">{{ record.leaderName }}</span>
+          <Tag v-else-if="record.leaderId" color="orange">
+            {{ record.leaderName || '原负责人' }} · 不可用
+          </Tag>
+          <span v-else class="text-gray-400">未设置</span>
         </template>
         <template v-else-if="column.key === 'status'">
           <Tag :color="statusTagColor(COMMON_STATUS_COLOR, record.status)">
@@ -230,8 +314,13 @@ onMounted(loadData);
         <Form.Item v-if="!editing" label="部门编码" required>
           <Input v-model:value="formState.deptCode" />
         </Form.Item>
-        <Form.Item v-if="!editing" label="父部门ID">
-          <InputNumber v-model:value="formState.parentId" class="w-full" />
+        <Form.Item label="上级部门" required>
+          <Select
+            v-model:value="formState.parentId"
+            :options="parentOptions"
+            show-search
+            option-filter-prop="label"
+          />
         </Form.Item>
         <Form.Item v-if="editing" label="部门负责人">
           <Select
@@ -240,11 +329,11 @@ onMounted(loadData);
             class="w-full"
             option-filter-prop="label"
             :options="leaderOptions"
-            placeholder="选择本部门在职员工"
+            placeholder="选择本部门负责人"
             show-search
           />
           <div class="mt-1 text-xs text-gray-500">
-            员工未填写直属上级时，由这里的负责人审批。可以更换或清空。
+            只列出本部门有有效管理账号的在职或试用员工。更换时自动交接待初审申请，清空后向上级部门查找。
           </div>
         </Form.Item>
         <Form.Item label="排序">

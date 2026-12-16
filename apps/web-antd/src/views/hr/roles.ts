@@ -187,7 +187,7 @@ const FEAT_ROLE_FALLBACK: Record<string, HrRoleCode[]> = {
   'feat.performance.view': ROLE_ALL,
   'feat.personnel.approve': ROLE_MANAGER_UP,
   'feat.personnel.apply': ROLE_ALL,
-  'feat.personnel.effect': ROLE_HR_ER,
+  'feat.personnel.effect': ROLE_HR_STAFF,
   'feat.project.join': ROLE_ALL,
   'feat.project.manage': ROLE_MANAGER_UP,
   'feat.recruit.manage': ROLE_RECRUIT_MANAGER,

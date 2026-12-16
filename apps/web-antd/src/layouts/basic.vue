@@ -28,6 +28,11 @@ import { $t } from '#/locales';
 import { useAuthStore } from '#/store';
 import LoginForm from '#/views/_core/authentication/login.vue';
 import { ROLE_NAME_MAP } from '#/views/hr/roles';
+import {
+  refreshPendingCount,
+  resetPendingCount,
+  workflowRevision,
+} from '#/views/hr/todo/workflow-state';
 
 const POLL_INTERVAL_MS = 30_000;
 const SSE_RECONNECT_BASE_MS = 2000;
@@ -145,6 +150,7 @@ async function loadNotifications() {
     return;
   }
   try {
+    void refreshPendingCount();
     const page = await getNotifications({ pageNum: 1, pageSize: 20 });
     notifications.value = (page?.records ?? []).map((item) =>
       toNotificationItem(item),
@@ -312,6 +318,10 @@ const handleClick = (item: NotificationItem) => {
   if (item.id !== null && item.id !== undefined) {
     void markRead(item.id);
   }
+  if (item.link?.startsWith('/hr/todo')) {
+    void router.push(item.link);
+    return;
+  }
   detailItem.value = item;
   detailOpen.value = true;
 };
@@ -340,6 +350,7 @@ function navigateTo(
   }
 }
 
+watch(workflowRevision, () => void loadNotifications());
 function startNotificationServices() {
   void loadNotifications();
   startPolling();
@@ -362,6 +373,7 @@ watch(
     } else {
       stopPolling();
       stopSse();
+      resetPendingCount();
       notifications.value = [];
       unreadCount.value = 0;
     }

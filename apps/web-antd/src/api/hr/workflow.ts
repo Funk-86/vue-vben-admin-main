@@ -11,6 +11,12 @@ export interface WfTodoVO {
   status: number;
   title: string;
   link: string;
+  actionableByMe: boolean;
+  activatedAt?: string;
+  assigneeHint?: string;
+  subjectName?: string;
+  effectState?: string;
+  effectNote?: string;
   applicantName?: string;
   createdAt?: string;
   actedAt?: string;
@@ -26,6 +32,7 @@ export interface WfFlowNodeVO {
   statusLabel: string;
   assigneeHint?: string;
   actionEmpName?: string;
+  activatedAt?: string;
   remark?: string;
   actedAt?: string;
   createdAt?: string;
@@ -39,12 +46,23 @@ export interface WfFlowDetailVO {
   title: string;
   applicantName?: string;
   applicantEmpId?: number;
+  subjectName?: string;
+  departmentName?: string;
+  positionName?: string;
+  handovers?: string[];
+  effectState?: string;
+  effectNote?: string;
+  effectAt?: string;
   createdAt?: string;
   summary?: string;
   reason?: string;
-  currentNodeSeq?: number | null;
+  currentNodeSeq?: null | number;
   actionableByMe?: boolean;
   nodes: WfFlowNodeVO[];
+}
+
+export function getPendingCount() {
+  return requestClient.get<number>('/workflow/pending-count');
 }
 
 export function getWorkflowTodos(params: {
@@ -57,13 +75,19 @@ export function getWorkflowTodos(params: {
 }
 
 export function getWorkflowFlow(bizType: string, bizId: number) {
-  return requestClient.get<WfFlowDetailVO>(`/workflow/${bizType}/${bizId}/flow`);
+  return requestClient.get<WfFlowDetailVO>(
+    `/workflow/${bizType}/${bizId}/flow`,
+  );
 }
 
 export function workflowAction(
   bizType: string,
   bizId: number,
-  data: { approved: boolean; remark?: string },
+  data: { approved: boolean; remark?: string; taskId: number },
 ) {
   return requestClient.post(`/workflow/${bizType}/${bizId}/action`, data);
+}
+
+export function reconcileWorkflow() {
+  return requestClient.post<number>('/workflow/reconcile');
 }

@@ -1,32 +1,35 @@
 <script lang="ts" setup>
-import type { WfFlowDetailVO, WfTodoVO } from '#/api/hr/workflow';
+import type { WfTodoVO } from '#/api/hr/workflow';
 
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 
-import {
-  Button,
-  Drawer,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Timeline,
-  message,
-} from 'ant-design-vue';
+import { Button, Select, Table, Tabs, Tag } from 'ant-design-vue';
 
-import {
-  getWorkflowFlow,
-  getWorkflowTodos,
-  workflowAction,
-} from '#/api/hr/workflow';
-import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
+import { getWorkflowTodos } from '#/api/hr/workflow';
+import { hasAnyRole, ROLE_HR_STAFF, useHrAccess } from '#/views/hr/roles';
 import { hrTablePagination } from '#/views/hr/table-utils';
 import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
+import {
+  effectLabels,
+  formatTime,
+  pendingCount,
+  refreshPendingCount,
+  workflowRevision,
+} from './workflow-state';
+import WorkflowDecision from './WorkflowDecision.vue';
+import WorkflowDrawer from './WorkflowDrawer.vue';
+
 import '#/views/hr/hr-common.css';
 
+const route = useRoute();
+const router = useRouter();
+const { userRoles } = useHrAccess();
+const drawer = ref<InstanceType<typeof WorkflowDrawer>>();
+const decision = ref<InstanceType<typeof WorkflowDecision>>();
 const loading = ref(false);
 const list = ref<WfTodoVO[]>([]);
 const total = ref(0);
@@ -36,34 +39,29 @@ const query = reactive({
   pageNum: 1,
   pageSize: 10,
 });
-
-const { checkedCount, checkedKeys, clearChecked, rowSelection } =
-  useHrTableSelection();
+const { checkedKeys, clearChecked, rowSelection } = useHrTableSelection();
 const pendingSelection = computed(() =>
-  query.scope === 'pending' ? rowSelection.value : undefined,
+  query.scope === 'pending'
+    ? {
+        ...rowSelection.value,
+        getCheckboxProps: (row: WfTodoVO) => ({
+          disabled: !row.actionableByMe,
+        }),
+      }
+    : undefined,
 );
-const rowCache = new Map<number, WfTodoVO>();
-
+const cache = reactive(new Map<number, WfTodoVO>());
 watch([list, checkedKeys], () => {
-  const selected = new Set(toCheckedIds(checkedKeys.value));
+  const selected = new Set(checkedKeys.value.map(Number));
   for (const row of list.value) {
-    if (row.taskId != null && selected.has(row.taskId)) {
-      rowCache.set(row.taskId, row);
-    }
+    if (row.actionableByMe && selected.has(row.taskId))
+      cache.set(row.taskId, row);
+    else cache.delete(row.taskId);
   }
-  for (const id of [...rowCache.keys()]) {
-    if (!selected.has(id)) {
-      rowCache.delete(id);
-    }
-  }
+  for (const id of cache.keys()) if (!selected.has(id)) cache.delete(id);
 });
 
-const detailOpen = ref(false);
-const detailLoading = ref(false);
-const detail = ref<WfFlowDetailVO | null>(null);
-const detailRow = ref<WfTodoVO | null>(null);
-
-const BIZ_TYPE_LABEL: Record<string, string> = {
+const labels: Record<string, string> = {
   LEAVE: '请假',
   OVERTIME: '加班',
   MAKEUP: '补卡',
@@ -72,352 +70,233 @@ const BIZ_TYPE_LABEL: Record<string, string> = {
   CONTRACT_RENEW: '合同续签',
   RETIRE: '退休办理',
 };
-
-const NODE_LABEL: Record<string, string> = {
-  MANAGER: '直属经理',
-  HR: '人事',
-};
-
-const STATUS_LABEL: Record<number, string> = {
-  0: '待审批',
-  1: '已通过',
-  2: '已驳回',
-  3: '已跳过',
-  4: '已取消',
-};
-
-const STATUS_COLOR: Record<number, string> = {
-  0: 'processing',
-  1: 'success',
-  2: 'error',
-  3: 'default',
-  4: 'default',
-};
-
-const columns = [
-  { title: '类型', dataIndex: 'bizType', width: 120 },
-  { title: '标题', dataIndex: 'title' },
-  { title: '节点', dataIndex: 'nodeCode', width: 110 },
-  { title: '状态', dataIndex: 'status', width: 100 },
-  { title: '提交时间', dataIndex: 'createdAt', width: 180 },
-  { title: '操作', key: 'action', width: 220 },
-];
-
-const scopeOptions = [
-  { label: '待我审', value: 'pending' },
-  { label: '我已审', value: 'done' },
-  { label: '相关节点', value: 'mine' },
-];
-
-const bizTypeOptions = Object.entries(BIZ_TYPE_LABEL).map(([value, label]) => ({
+const options = Object.entries(labels).map(([value, label]) => ({
   label,
   value,
 }));
-
-function bizTypeLabel(code?: string) {
-  if (!code) return '-';
-  return BIZ_TYPE_LABEL[code] ?? code;
+const columns = [
+  { title: '申请事项', dataIndex: 'title', width: 180 },
+  { title: '涉及员工', dataIndex: 'subjectName', width: 120 },
+  { title: '发起人', dataIndex: 'applicantName', width: 120 },
+  { title: '审批环节', dataIndex: 'nodeCode', width: 150 },
+  { title: '状态', dataIndex: 'status', width: 145 },
+  { title: '提交时间', dataIndex: 'createdAt', width: 156 },
+  { title: '操作', key: 'action', width: 170, fixed: 'right' as const },
+];
+function status(row: WfTodoVO) {
+  if (row.effectState) return effectLabels[row.effectState];
+  if (row.actionableByMe) return '待我审批';
+  return ['待审批', '已通过', '已驳回', '已跳过', '已撤销'][row.status];
 }
 
-function nodeLabel(code?: string) {
-  if (!code) return '-';
-  return NODE_LABEL[code] ?? code;
+function color(row: WfTodoVO) {
+  if (row.effectState === 'FAILED' || row.status === 2) return 'error';
+  if (row.effectState === 'CANCELLED' || row.status === 4) return 'default';
+  if (row.effectState === 'WAITING') return 'gold';
+  if (row.status === 1) return 'success';
+  return row.actionableByMe ? 'processing' : 'default';
 }
 
-function statusLabel(status?: number) {
-  if (status === null || status === undefined) return '-';
-  return STATUS_LABEL[status] ?? String(status);
-}
-
-function formatTime(v?: string) {
-  if (!v) return '-';
-  return v.replace('T', ' ').slice(0, 19);
-}
-
+let loadVersion = 0;
 async function load() {
+  const id = ++loadVersion;
   loading.value = true;
   try {
-    const res = await getWorkflowTodos(query);
-    list.value = res.records || [];
-    total.value = Number(res.total || 0);
-  } finally {
-    loading.value = false;
-  }
-}
-
-function selectedPendingRows() {
-  const rows: WfTodoVO[] = [];
-  for (const id of toCheckedIds(checkedKeys.value)) {
-    const row = rowCache.get(id);
-    if (row && row.status === 0 && row.taskId != null) {
-      rows.push(row);
-    }
-  }
-  return rows;
-}
-
-function batchAct(approved: boolean) {
-  const rows = selectedPendingRows();
-  if (rows.length === 0) {
-    message.warning('请勾选待审批单据');
-    return;
-  }
-  const taskIds = rows.map((r) => r.taskId);
-  const byTaskId = new Map(rows.map((r) => [r.taskId, r]));
-  confirmBatchAction({
-    title: approved ? '批量通过' : '批量驳回',
-    content: approved
-      ? `确认通过选中的 ${rows.length} 条待办？`
-      : `确认驳回选中的 ${rows.length} 条待办？`,
-    ids: taskIds,
-    run: (taskId) => {
-      const row = byTaskId.get(taskId);
-      if (!row) {
-        return Promise.reject(new Error('任务不存在'));
-      }
-      return workflowAction(row.bizType, row.bizId, { approved });
-    },
-    onDone: async () => {
-      clearChecked();
+    const result = await getWorkflowTodos({ ...query });
+    if (id !== loadVersion) return;
+    total.value = Number(result.total || 0);
+    const lastPage = Math.max(1, Math.ceil(total.value / query.pageSize));
+    if (query.pageNum > lastPage) {
+      query.pageNum = lastPage;
       await load();
-    },
-  });
-}
-
-async function act(row: WfTodoVO, approved: boolean) {
-  await workflowAction(row.bizType, row.bizId, { approved });
-  message.success(approved ? '已通过' : '已驳回');
-  await load();
-  if (detailOpen.value && detailRow.value?.bizId === row.bizId) {
-    await openDetail(row);
-  }
-}
-
-async function openDetail(row: WfTodoVO) {
-  detailRow.value = row;
-  detailOpen.value = true;
-  detailLoading.value = true;
-  detail.value = null;
-  try {
-    detail.value = await getWorkflowFlow(row.bizType, row.bizId);
+      return;
+    }
+    list.value = result.records || [];
   } finally {
-    detailLoading.value = false;
+    if (id === loadVersion) loading.value = false;
   }
 }
 
-async function actFromDetail(approved: boolean) {
-  if (!detailRow.value) return;
-  await act(detailRow.value, approved);
+function filter() {
+  query.pageNum = 1;
+  list.value = [];
+  clearChecked();
+  void load();
 }
-
-onMounted(load);
+function decide(pass: boolean, row?: WfTodoVO) {
+  const selected = row ? [row] : [...cache.values()];
+  decision.value?.open(
+    selected
+      .filter((item) => item.actionableByMe)
+      .map((item) => ({
+        ...item,
+        title: [item.subjectName, item.title].filter(Boolean).join(' · '),
+      })),
+    pass,
+  );
+}
+function openLink() {
+  const type = String(route.query.bizType || '');
+  const id = Number(route.query.bizId);
+  if (
+    route.path === '/hr/todo' &&
+    Object.hasOwn(labels, type) &&
+    Number.isSafeInteger(id) &&
+    id > 0
+  ) {
+    void drawer.value?.open(type, id);
+  }
+}
+function closeLink() {
+  if (route.path === '/hr/todo' && route.query.bizId)
+    void router.replace({ path: '/hr/todo' });
+}
+function reload() {
+  if (route.path !== '/hr/todo') return;
+  clearChecked();
+  void load();
+}
+watch(() => route.fullPath, openLink);
+watch(workflowRevision, reload);
+watch(pendingCount, () => {
+  if (query.scope === 'pending' && !loading.value && route.path === '/hr/todo')
+    void load();
+});
+onMounted(() => {
+  openLink();
+  void load();
+  void refreshPendingCount();
+});
+onActivated(() => {
+  if (!loading.value) reload();
+});
 </script>
 
 <template>
   <Page
-    description="请假 / 考勤 / 人事 / 合同 / 退休的统一审批入口"
-    title="审批待办"
+    title="审批中心"
+    description="查看当前需要处理的申请，跟踪自己发起或收到抄送的事项。"
   >
-    <div class="hr-toolbar">
-      <Select
-        v-model:value="query.scope"
-        :options="scopeOptions"
-        class="w-28"
-        @change="
-          () => {
-            query.pageNum = 1;
-            clearChecked();
-            load();
-          }
-        "
-      />
-      <Select
-        v-model:value="query.bizType"
-        allow-clear
-        :options="bizTypeOptions"
-        class="w-32"
-        placeholder="业务类型"
-        @change="
-          () => {
-            query.pageNum = 1;
-            clearChecked();
-            load();
-          }
-        "
-      />
-      <Button type="primary" @click="load">查询</Button>
-      <template v-if="query.scope === 'pending'">
+    <div class="rounded-xl border bg-card px-5 pb-4">
+      <Tabs v-model:active-key="query.scope" @change="filter">
+        <Tabs.TabPane key="pending" tab="待我审批" />
+        <Tabs.TabPane key="done" tab="我已审批" />
+        <Tabs.TabPane key="mine" tab="我发起的" />
+        <Tabs.TabPane key="cc" tab="抄送给我" />
+        <Tabs.TabPane
+          v-if="hasAnyRole(userRoles, ROLE_HR_STAFF)"
+          key="all"
+          tab="全部审批"
+        />
+      </Tabs>
+      <div class="mb-4 flex flex-wrap items-center gap-3">
+        <Select
+          v-model:value="query.bizType"
+          allow-clear
+          :options="options"
+          class="w-40"
+          placeholder="全部业务类型"
+          @change="filter"
+        />
         <Button
-          type="primary"
-          :disabled="checkedCount === 0"
-          @click="batchAct(true)"
+          :loading="loading"
+          @click="
+            reload();
+            refreshPendingCount();
+          "
         >
-          批量通过
+          刷新
         </Button>
-        <Button danger :disabled="checkedCount === 0" @click="batchAct(false)">
-          批量驳回
-        </Button>
-        <Tag v-if="checkedCount > 0" color="blue">已选 {{ checkedCount }}</Tag>
-      </template>
-    </div>
-    <Table
-      :columns="columns"
-      :data-source="list"
-      :loading="loading"
-      :pagination="
-        hrTablePagination(
-          {
-            current: query.pageNum,
-            pageSize: query.pageSize,
-            total: total,
-          },
-          {
-            onChange: (p: number, ps: number) => {
-              query.pageNum = p;
-              query.pageSize = ps;
-              load();
+        <template v-if="query.scope === 'pending' && cache.size">
+          <span class="ml-auto text-sm text-muted-foreground">已选 {{ cache.size }} 条</span>
+          <Button type="primary" @click="decide(true)">批量通过</Button>
+          <Button danger @click="decide(false)">批量驳回</Button>
+          <Button type="link" @click="clearChecked">取消选择</Button>
+        </template>
+        <span
+          v-else-if="query.scope === 'cc'"
+          class="text-sm text-muted-foreground"
+          >他人为你提交的申请会显示在这里</span>
+      </div>
+      <Table
+        :columns="columns"
+        :data-source="list"
+        :loading="loading"
+        :scroll="{ x: 1090 }"
+        :pagination="
+          hrTablePagination(
+            { current: query.pageNum, pageSize: query.pageSize, total },
+            {
+              onChange: (page: number, size: number) => {
+                query.pageNum = page;
+                query.pageSize = size;
+                load();
+              },
             },
-          },
-        )
-      "
-      :row-selection="pendingSelection"
-      row-key="taskId"
-    >
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.dataIndex === 'bizType'">
-          {{ bizTypeLabel(record.bizType) }}
-        </template>
-        <template v-else-if="column.dataIndex === 'nodeCode'">
-          {{ nodeLabel(record.nodeCode) }}
-        </template>
-        <template v-else-if="column.dataIndex === 'status'">
-          <Tag :color="STATUS_COLOR[record.status] || 'default'">
-            {{ statusLabel(record.status) }}
-          </Tag>
-        </template>
-        <template v-else-if="column.dataIndex === 'createdAt'">
-          {{ formatTime(record.createdAt) }}
-        </template>
-        <template v-else-if="column.key === 'action'">
-          <div class="flex flex-wrap items-center gap-1">
+          )
+        "
+        :row-selection="pendingSelection"
+        :locale="{
+          emptyText:
+            query.scope === 'pending' ? '暂无需要你处理的申请' : '暂无审批记录',
+        }"
+        row-key="taskId"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'title'">
+            <button
+              class="cursor-pointer text-left font-medium hover:text-primary"
+              @click="drawer?.open(record.bizType, record.bizId)"
+            >
+              {{ record.title }}
+            </button>
+          </template>
+          <template v-else-if="column.dataIndex === 'nodeCode'">
+            <div>
+              {{ record.nodeCode === 'MANAGER' ? '直属上级初审' : '人事终审' }}
+            </div>
+            <div class="mt-1 text-xs text-muted-foreground">
+              {{ record.assigneeHint }}
+            </div>
+          </template>
+          <template v-else-if="column.dataIndex === 'status'">
+            <Tag :color="color(record as WfTodoVO)">
+              {{ status(record as WfTodoVO) }}
+            </Tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'createdAt'">
+            {{ formatTime(record.createdAt) }}
+          </template>
+          <template v-else-if="column.key === 'action'">
             <Button
               size="small"
               type="link"
-              @click="openDetail(record as WfTodoVO)"
+              @click="drawer?.open(record.bizType, record.bizId)"
             >
               详情
             </Button>
-            <Button
-              v-if="query.scope === 'pending'"
-              size="small"
-              type="link"
-              @click="act(record as WfTodoVO, true)"
-            >
-              通过
-            </Button>
-            <Button
-              v-if="query.scope === 'pending'"
-              danger
-              size="small"
-              type="link"
-              @click="act(record as WfTodoVO, false)"
-            >
-              驳回
-            </Button>
-          </div>
+            <template v-if="record.actionableByMe && query.scope === 'pending'">
+              <Button
+                size="small"
+                type="link"
+                @click="decide(true, record as WfTodoVO)"
+              >
+                通过
+              </Button>
+              <Button
+                danger
+                size="small"
+                type="link"
+                @click="decide(false, record as WfTodoVO)"
+              >
+                驳回
+              </Button>
+            </template>
+          </template>
         </template>
-      </template>
-    </Table>
-
-    <Drawer
-      v-model:open="detailOpen"
-      title="审批流详情"
-      width="520"
-      destroy-on-close
-    >
-      <div v-if="detailLoading" class="text-gray-400">加载中…</div>
-      <template v-else-if="detail">
-        <h3 class="mb-2 text-lg font-medium">{{ detail.title }}</h3>
-        <p class="mb-1 text-sm text-gray-600">
-          类型：{{ bizTypeLabel(detail.bizType) }}
-        </p>
-        <p class="mb-1 text-sm text-gray-600">
-          申请人：{{ detail.applicantName || '-' }}
-        </p>
-        <p class="mb-1 text-sm text-gray-600">
-          提交时间：{{ formatTime(detail.createdAt) }}
-        </p>
-        <p v-if="detail.summary" class="mb-3 text-sm text-gray-700">
-          {{ detail.summary }}
-        </p>
-        <div class="mb-4 rounded bg-gray-50 p-3 text-sm">
-          <div class="mb-1 font-medium">申请原因</div>
-          <div class="whitespace-pre-wrap text-gray-700">
-            {{ detail.reason || '未填写' }}
-          </div>
-        </div>
-
-        <h4 class="mb-3 font-medium">审批进度</h4>
-        <Timeline class="mb-2">
-          <Timeline.Item
-            v-for="node in detail.nodes"
-            :key="`log-${node.taskId}`"
-            :color="
-              node.status === 1 || node.status === 3
-                ? 'green'
-                : node.status === 2
-                  ? 'red'
-                  : node.stepStatus === 'process'
-                    ? 'blue'
-                    : 'gray'
-            "
-          >
-            <div class="flex flex-wrap items-center gap-2">
-              <strong>{{ node.nodeLabel }}</strong>
-              <Tag
-                :color="STATUS_COLOR[node.status] || 'default'"
-                class="m-0"
-              >
-                {{ node.statusLabel }}
-              </Tag>
-              <Tag
-                v-if="node.stepStatus === 'process'"
-                color="processing"
-                class="m-0"
-              >
-                当前节点
-              </Tag>
-            </div>
-            <div class="mt-1 text-sm text-gray-500">
-              {{
-                node.actionEmpName
-                  ? `处理人：${node.actionEmpName}`
-                  : node.status === 0
-                    ? `待处理：${node.assigneeHint || '-'}`
-                    : `处理人：-`
-              }}
-            </div>
-            <div v-if="node.remark" class="text-sm text-gray-500">
-              备注：{{ node.remark }}
-            </div>
-            <div class="text-xs text-gray-400">
-              {{
-                formatTime(node.actedAt) !== '-'
-                  ? formatTime(node.actedAt)
-                  : `创建于 ${formatTime(node.createdAt)}`
-              }}
-            </div>
-          </Timeline.Item>
-        </Timeline>
-
-        <Space
-          v-if="query.scope === 'pending' && detail.actionableByMe && detailRow"
-          class="mt-4"
-        >
-          <Button type="primary" @click="actFromDetail(true)">通过</Button>
-          <Button danger @click="actFromDetail(false)">驳回</Button>
-        </Space>
-      </template>
-    </Drawer>
+      </Table>
+    </div>
+    <WorkflowDecision ref="decision" />
+    <WorkflowDrawer ref="drawer" @close="closeLink" />
   </Page>
 </template>

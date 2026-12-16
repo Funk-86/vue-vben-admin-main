@@ -50,7 +50,8 @@ const fabStyle = computed(() => ({
   top: `${top.value}px`,
   width: `${BTN_SIZE}px`,
   height: `${BTN_SIZE}px`,
-  zIndex: 4000,
+  // 保持在弹窗和审批抽屉下方，避免挡住表单控件。
+  zIndex: 990,
   cursor: dragging.value ? 'grabbing' : 'grab',
   touchAction: 'none' as const,
   userSelect: 'none' as const,

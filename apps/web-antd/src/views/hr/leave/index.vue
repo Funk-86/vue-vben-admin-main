@@ -24,7 +24,6 @@ import {
 import dayjs from 'dayjs';
 
 import {
-  approveLeaveRequest,
   cancelLeaveRequest,
   createLeaveRequest,
   createLeaveType,
@@ -34,23 +33,32 @@ import {
   getLeaveTypes,
   getMyLeaveBalances,
   initLeaveBalances,
-  rejectLeaveRequest,
   updateLeaveType,
 } from '#/api/hr';
+import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import {
   COMMON_STATUS,
+  COMMON_STATUS_COLOR,
+  LEAVE_REQUEST_STATUS_COLOR,
   LEAVE_REQUEST_STATUS_MAP,
   mapLabel,
-  LEAVE_REQUEST_STATUS_COLOR,
-  COMMON_STATUS_COLOR,
   statusTagColor,
 } from '#/views/hr/constants';
-import { confirmBatchAction, toCheckedIds } from '#/views/hr/batch-action';
 import { useHrAccess } from '#/views/hr/roles';
 import { hrTablePagination } from '#/views/hr/table-utils';
+import {
+  formatTime,
+  useRefreshOnReturn,
+  workflowChanged,
+} from '#/views/hr/todo/workflow-state';
+import WorkflowDecision from '#/views/hr/todo/WorkflowDecision.vue';
+import WorkflowDrawer from '#/views/hr/todo/WorkflowDrawer.vue';
 import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
+
+const decision = ref<InstanceType<typeof WorkflowDecision>>();
+const drawer = ref<InstanceType<typeof WorkflowDrawer>>();
 
 const userStore = useUserStore();
 const { canFeat } = useHrAccess();
@@ -200,6 +208,7 @@ async function loadTypes() {
 }
 
 async function loadRequests() {
+  clearChecked();
   loadingRequests.value = true;
   try {
     const params = {
@@ -320,71 +329,54 @@ async function submitRequest() {
     reason: requestForm.reason,
     startTime: requestForm.startTime.format('YYYY-MM-DDTHH:mm:ss'),
   });
+  workflowChanged();
   message.success('提交成功');
   requestModalOpen.value = false;
   await Promise.all([loadRequests(), loadBalances()]);
 }
 
-async function handleApprove(record: LeaveRequestVO) {
-  await approveLeaveRequest(record.id);
-  message.success('已通过');
+async function refreshLeave() {
+  clearChecked();
   await Promise.all([loadRequests(), loadBalances()]);
 }
 
-async function handleReject(record: LeaveRequestVO) {
-  await rejectLeaveRequest(record.id);
-  message.success('已拒绝');
-  await Promise.all([loadRequests(), loadBalances()]);
+function decide(approved: boolean, row?: LeaveRequestVO) {
+  const items = row
+    ? [row]
+    : requests.value.filter((item) => checkedKeys.value.includes(item.id));
+  decision.value?.open(
+    items
+      .filter(
+        (item): item is LeaveRequestVO & { currentTaskId: number } =>
+          !!item.actionableByMe && !!item.currentTaskId,
+      )
+      .map((item) => ({
+        bizType: 'LEAVE',
+        bizId: item.id,
+        taskId: item.currentTaskId,
+        title: `${item.employeeName} · ${item.leaveType} ${item.days} 天`,
+      })),
+    approved,
+  );
 }
+
+const requestSelection = computed(() =>
+  canApprove.value
+    ? {
+        ...rowSelection.value,
+        preserveSelectedRowKeys: false,
+        getCheckboxProps: (row: LeaveRequestVO) => ({
+          disabled: !row.actionableByMe,
+        }),
+      }
+    : undefined,
+);
 
 async function handleCancel(record: LeaveRequestVO) {
   await cancelLeaveRequest(record.id);
+  workflowChanged();
   message.success('已撤销');
   await Promise.all([loadRequests(), loadBalances()]);
-}
-
-function actionableCheckedIds() {
-  const ids = toCheckedIds(checkedKeys.value);
-  const allowed = new Set(
-    requests.value.filter((r) => r.actionableByMe).map((r) => r.id),
-  );
-  return ids.filter((id) => allowed.has(id));
-}
-
-function batchApprove() {
-  const ids = actionableCheckedIds();
-  if (ids.length === 0) {
-    message.warning('所选单据均未轮到你审批（请看「当前审批」列）');
-    return;
-  }
-  confirmBatchAction({
-    title: '批量通过请假',
-    content: `确认通过选中的 ${ids.length} 条可审批请假？未轮到的单据已自动跳过。`,
-    ids,
-    run: (id) => approveLeaveRequest(id),
-    onDone: async () => {
-      clearChecked();
-      await Promise.all([loadRequests(), loadBalances()]);
-    },
-  });
-}
-
-function batchReject() {
-  const ids = actionableCheckedIds();
-  if (ids.length === 0) {
-    message.warning('所选单据均未轮到你审批（请看「当前审批」列）');
-    return;
-  }
-  confirmBatchAction({
-    title: '批量拒绝请假',
-    content: `确认拒绝选中的 ${ids.length} 条可审批请假？未轮到的单据已自动跳过。`,
-    ids,
-    run: (id) => rejectLeaveRequest(id),
-    onDone: async () => {
-      clearChecked();
-      await Promise.all([loadRequests(), loadBalances()]);
-    },
-  });
 }
 
 function batchDeleteTypes() {
@@ -404,6 +396,7 @@ watch(balanceYear, () => {
   void loadBalances();
 });
 
+useRefreshOnReturn(refreshLeave);
 onMounted(async () => {
   await Promise.all([loadTypes(), loadRequests(), loadBalances()]);
 });
@@ -416,22 +409,24 @@ onMounted(async () => {
         <div class="mb-4 flex flex-wrap items-center gap-3">
           <Button type="primary" @click="openRequestCreate">提交申请</Button>
           <Button
-            v-if="canApprove"
+            v-if="canApprove && checkedCount"
             type="primary"
             :disabled="checkedCount === 0"
-            @click="batchApprove"
+            @click="decide(true)"
           >
             批量通过
           </Button>
           <Button
-            v-if="canApprove"
+            v-if="canApprove && checkedCount"
             danger
             :disabled="checkedCount === 0"
-            @click="batchReject"
+            @click="decide(false)"
           >
             批量拒绝
           </Button>
-          <Tag v-if="checkedCount > 0" color="blue">已勾选 {{ checkedCount }}</Tag>
+          <Tag v-if="checkedCount > 0" color="blue">
+            已勾选 {{ checkedCount }}
+          </Tag>
           <Button v-if="checkedCount > 0" size="small" @click="clearChecked">
             取消选择
           </Button>
@@ -441,7 +436,7 @@ onMounted(async () => {
           :data-source="requests"
           :loading="loadingRequests"
           :pagination="hrTablePagination(requestPagination)"
-          :row-selection="rowSelection"
+          :row-selection="requestSelection"
           :scroll="{ x: 1100 }"
           row-key="id"
           @change="
@@ -453,16 +448,37 @@ onMounted(async () => {
           "
         >
           <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'status'">
-              <Tag :color="statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)">{{ mapLabel(LEAVE_REQUEST_STATUS_MAP, record.status) }}</Tag>
+            <template
+              v-if="column.key === 'startTime' || column.key === 'endTime'"
+            >
+              {{ formatTime(record[column.key]) }}
+            </template>
+            <template v-else-if="column.key === 'currentAssigneeHint'">
+              {{ record.currentAssigneeHint || '—' }}
+            </template>
+            <template v-else-if="column.key === 'status'">
+              <Tag
+                :color="
+                  statusTagColor(LEAVE_REQUEST_STATUS_COLOR, record.status)
+                "
+              >
+                {{ mapLabel(LEAVE_REQUEST_STATUS_MAP, record.status) }}
+              </Tag>
             </template>
             <template v-else-if="column.key === 'action'">
-              <Space v-if="record.status === 0">
+              <Space :size="0">
+                <Button
+                  size="small"
+                  type="link"
+                  @click="drawer?.open('LEAVE', record.id)"
+                >
+                  详情
+                </Button>
                 <template v-if="canApprove && record.actionableByMe">
                   <Button
                     size="small"
                     type="link"
-                    @click="handleApprove(record as any)"
+                    @click="decide(true, record as LeaveRequestVO)"
                   >
                     通过
                   </Button>
@@ -470,17 +486,11 @@ onMounted(async () => {
                     danger
                     size="small"
                     type="link"
-                    @click="handleReject(record as any)"
+                    @click="decide(false, record as LeaveRequestVO)"
                   >
-                    拒绝
+                    驳回
                   </Button>
                 </template>
-                <span
-                  v-else-if="canApprove && record.currentAssigneeHint"
-                  class="text-xs text-gray-400"
-                >
-                  {{ record.currentAssigneeHint }}
-                </span>
                 <Button
                   v-if="record.cancellableByMe"
                   size="small"
@@ -490,7 +500,6 @@ onMounted(async () => {
                   撤销
                 </Button>
               </Space>
-              <span v-else class="text-gray-400">-</span>
             </template>
           </template>
         </Table>
@@ -679,5 +688,7 @@ onMounted(async () => {
         </Form.Item>
       </Form>
     </Modal>
+    <WorkflowDecision ref="decision" @changed="refreshLeave" />
+    <WorkflowDrawer ref="drawer" @changed="refreshLeave" />
   </Page>
 </template>

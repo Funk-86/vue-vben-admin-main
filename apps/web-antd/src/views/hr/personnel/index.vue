@@ -4,6 +4,7 @@ import type { DepartmentVO, PersonnelChangeVO, PositionVO } from '#/api/hr';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
 import {
   Button,
@@ -13,6 +14,7 @@ import {
   InputNumber,
   message,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Table,
@@ -21,7 +23,6 @@ import {
 import dayjs from 'dayjs';
 
 import {
-  approvePersonnelChange,
   cancelPersonnelChange,
   createPersonnelChange,
   effectPersonnelChange,
@@ -30,10 +31,27 @@ import {
   getPersonnelChanges,
   getPositionsByDept,
 } from '#/api/hr';
-import { flattenDepartments } from '#/views/hr/constants';
 import { confirmBatchAction } from '#/views/hr/batch-action';
-import { ROLE_NAME_MAP, useHrAccess } from '#/views/hr/roles';
+import {
+  flattenDepartmentOptions,
+  flattenDepartments,
+} from '#/views/hr/constants';
+import {
+  hasAnyRole,
+  HR_ROLE,
+  ROLE_HR_COMP,
+  ROLE_HR_ER,
+  ROLE_HR_SSC,
+  ROLE_NAME_MAP,
+  useHrAccess,
+} from '#/views/hr/roles';
 import { hrTablePagination } from '#/views/hr/table-utils';
+import {
+  useRefreshOnReturn,
+  workflowChanged,
+} from '#/views/hr/todo/workflow-state';
+import WorkflowDecision from '#/views/hr/todo/WorkflowDecision.vue';
+import WorkflowDrawer from '#/views/hr/todo/WorkflowDrawer.vue';
 import { useHrTableSelection } from '#/views/hr/use-hr-table-selection';
 
 import '#/views/hr/hr-common.css';
@@ -48,19 +66,26 @@ const STATUS_COLOR: Record<number, string> = {
 
 const PERSONNEL_STATUS_MAP: Record<number, string> = {
   0: '待审批',
-  1: '已通过',
+  1: '已通过待生效',
   2: '已拒绝',
   3: '已撤销',
   4: '已生效',
 };
 
-const { canFeat } = useHrAccess();
+const { canFeat, userRoles } = useHrAccess();
+const userStore = useUserStore();
+const myEmployeeId = ref<number>();
+const creating = ref(false);
 const canApprove = computed(() => canFeat('feat.personnel.approve'));
-const canApply = computed(() => canFeat('feat.personnel.apply'));
+const canApply = computed(
+  () => canFeat('feat.personnel.apply') && !!myEmployeeId.value,
+);
 const canEffect = computed(() => canFeat('feat.personnel.effect'));
 const { checkedCount, checkedKeys, clearChecked, rowSelection } =
   useHrTableSelection();
 
+const drawer = ref<InstanceType<typeof WorkflowDrawer>>();
+const decision = ref<InstanceType<typeof WorkflowDecision>>();
 const loading = ref(false);
 const list = ref<PersonnelChangeVO[]>([]);
 const pagination = reactive({ current: 1, pageSize: 10, total: 0 });
@@ -69,7 +94,14 @@ const query = reactive({
   status: undefined as number | undefined,
 });
 
-const employeeOptions = ref<{ label: string; value: number }[]>([]);
+const employees = ref<
+  {
+    label: string;
+    managerEmployeeId?: number;
+    managerName?: string;
+    value: number;
+  }[]
+>([]);
 const deptOptions = ref<{ label: string; value: number }[]>([]);
 const positionOptions = ref<{ label: string; value: number }[]>([]);
 
@@ -84,13 +116,40 @@ const form = reactive({
   toPositionId: undefined as number | undefined,
 });
 
+const employeeOptions = computed(() => {
+  const required =
+    form.changeType === 2
+      ? ROLE_HR_COMP
+      : form.changeType === 4
+        ? ROLE_HR_SSC
+        : ROLE_HR_ER;
+  return hasAnyRole(userRoles.value, [...required, HR_ROLE.DEPT_MANAGER])
+    ? employees.value
+    : employees.value.filter((row) => row.value === myEmployeeId.value);
+});
+const initialReviewer = computed(() => {
+  const employee = employeeOptions.value.find(
+    (row) => row.value === form.employeeId,
+  );
+  if (!employee) return '';
+  if (employee.managerEmployeeId === myEmployeeId.value)
+    return '您是该员工的直属上级，系统将向上一级查找审批人。';
+  return employee.managerName
+    ? `直属上级初审 · ${employee.managerName}`
+    : '未找到有效上级，将直接转人事终审。';
+});
+watch(employeeOptions, (options) => {
+  if (!options.some((row) => row.value === form.employeeId))
+    form.employeeId = myEmployeeId.value;
+});
+
 const columns = [
   { dataIndex: 'employeeName', title: '员工', width: 90 },
   { dataIndex: 'changeTypeLabel', title: '类型', width: 90 },
   { dataIndex: 'summary', key: 'summary', title: '变更摘要' },
   { dataIndex: 'effectiveDate', title: '生效日', width: 110 },
   { dataIndex: 'applicantName', title: '申请人', width: 90 },
-  { dataIndex: 'status', key: 'status', title: '状态', width: 90 },
+  { dataIndex: 'status', key: 'status', title: '审批进度', width: 180 },
   { key: 'action', title: '操作', width: 240 },
 ];
 
@@ -99,13 +158,25 @@ async function loadMeta() {
     fetchAllEmployees(),
     getDepartmentTree(),
   ]);
-  employeeOptions.value = emps
-    .filter((e) => e.status !== 3)
-    .map((e) => ({ label: `${e.name}（${e.empNo}）`, value: e.id }));
-  deptOptions.value = flattenDepartments(tree as DepartmentVO[]).map((d) => ({
-    label: d.deptName,
-    value: d.id,
-  }));
+  myEmployeeId.value = emps.find(
+    (e) => e.username === userStore.userInfo?.username,
+  )?.id;
+  employees.value = emps
+    .filter((e) => e.status === 1 || e.status === 2)
+    .map((e) => ({
+      label: `${e.name}（${e.empNo}）`,
+      value: e.id,
+      managerName: e.managerName,
+      managerEmployeeId: e.managerEmployeeId,
+    }));
+  const active = new Set(
+    flattenDepartments(tree as DepartmentVO[])
+      .filter((d) => d.status === 1)
+      .map((d) => d.id),
+  );
+  deptOptions.value = flattenDepartmentOptions(tree as DepartmentVO[]).filter(
+    (d) => active.has(d.value),
+  );
 }
 
 async function loadPositions(deptId?: number) {
@@ -114,10 +185,13 @@ async function loadPositions(deptId?: number) {
     return;
   }
   const listPos = await getPositionsByDept(deptId);
-  positionOptions.value = (listPos as PositionVO[]).map((p) => ({
-    label: p.positionName,
-    value: p.id,
-  }));
+  if (form.toDeptId !== deptId) return;
+  positionOptions.value = (listPos as PositionVO[])
+    .filter((p) => p.deptId === deptId && p.status === 1)
+    .map((p) => ({
+      label: p.positionName,
+      value: p.id,
+    }));
 }
 
 watch(
@@ -129,6 +203,7 @@ watch(
 );
 
 async function loadList() {
+  clearChecked();
   loading.value = true;
   try {
     const res = await getPersonnelChanges({
@@ -153,6 +228,7 @@ function summaryText(row: PersonnelChangeVO) {
     return `${row.fromDeptName || '-'} / ${row.fromPositionName || '-'} → ${row.toDeptName || '-'} / ${row.toPositionName || '-'}${roleHint}`;
   }
   if (row.changeType === 2) {
+    if (!row.salaryVisible) return '调薪金额仅对经办人可见';
     return `底薪 ${row.oldSalary ?? '-'} → ${row.newSalary ?? '-'}`;
   }
   if (row.changeType === 3) {
@@ -163,7 +239,7 @@ function summaryText(row: PersonnelChangeVO) {
 
 function openCreate() {
   form.changeType = 1;
-  form.employeeId = undefined;
+  form.employeeId = myEmployeeId.value;
   form.toDeptId = undefined;
   form.toPositionId = undefined;
   form.newSalary = undefined;
@@ -190,28 +266,74 @@ async function submitCreate() {
     message.warning('请填写新底薪');
     return;
   }
-  await createPersonnelChange({
-    changeType: form.changeType,
-    employeeId: form.employeeId,
-    toDeptId: form.toDeptId,
-    toPositionId: form.toPositionId,
-    newSalary: form.newSalary,
-    effectiveDate: form.effectiveDate?.format('YYYY-MM-DD'),
-    reason: form.reason || undefined,
-  });
-  message.success('已提交申请');
-  createOpen.value = false;
-  await loadList();
+  if (creating.value) return;
+  creating.value = true;
+  try {
+    await createPersonnelChange({
+      changeType: form.changeType,
+      employeeId: form.employeeId,
+      toDeptId: form.toDeptId,
+      toPositionId: form.toPositionId,
+      newSalary: form.newSalary,
+      effectiveDate: form.effectiveDate?.format('YYYY-MM-DD'),
+      reason: form.reason || undefined,
+    });
+    workflowChanged();
+    message.success('已提交申请');
+    createOpen.value = false;
+    await loadList();
+  } finally {
+    creating.value = false;
+  }
 }
 
-async function onApprove(id: number, approved: boolean) {
-  await approvePersonnelChange(id, { approved });
-  message.success(approved ? '已通过' : '已拒绝');
-  await loadList();
+function canReview(row: PersonnelChangeVO) {
+  return (
+    canApprove.value &&
+    row.status === 0 &&
+    row.actionableByMe === true &&
+    !!row.currentTaskId
+  );
+}
+function canActivate(row: PersonnelChangeVO) {
+  return canEffect.value && row.status === 1 && row.effectiveByMe === true;
+}
+const permittedSelection = computed(() =>
+  canApprove.value || canEffect.value
+    ? {
+        ...rowSelection.value,
+        preserveSelectedRowKeys: false,
+        getCheckboxProps: (row: PersonnelChangeVO) => ({
+          disabled: !canReview(row) && !canActivate(row),
+        }),
+      }
+    : undefined,
+);
+const selectedApprovals = computed(() =>
+  list.value.filter((r) => checkedKeys.value.includes(r.id) && canReview(r)),
+);
+const selectedEffects = computed(() =>
+  list.value.filter((r) => checkedKeys.value.includes(r.id) && canActivate(r)),
+);
+function review(rows: PersonnelChangeVO[], approved: boolean) {
+  decision.value?.open(
+    rows
+      .filter((row): row is PersonnelChangeVO & { currentTaskId: number } =>
+        canReview(row),
+      )
+      .map((r) => ({
+        bizId: r.id,
+        bizType: 'PERSONNEL',
+        taskId: r.currentTaskId,
+        title: `${r.employeeName} · ${r.changeTypeLabel}申请 #${r.id}`,
+      })),
+    approved,
+  );
 }
 
 async function onCancel(id: number) {
   await cancelPersonnelChange(id);
+  workflowChanged();
   message.success('已撤销');
   await loadList();
 }
@@ -219,6 +341,7 @@ async function onCancel(id: number) {
 async function onEffect(id: number) {
   const row = list.value.find((r) => r.id === id);
   await effectPersonnelChange(id);
+  workflowChanged();
   if (
     row?.changeType === 1 &&
     row.toRoleCode &&
@@ -233,37 +356,8 @@ async function onEffect(id: number) {
   await loadList();
 }
 
-function batchApprove(approved: boolean) {
-  const ids = list.value
-    .filter(
-      (r) =>
-        checkedKeys.value.includes(r.id) &&
-        r.status === 0 &&
-        r.actionableByMe === true,
-    )
-    .map((r) => r.id);
-  if (ids.length === 0) {
-    message.warning('请勾选待审批且可操作的单据');
-    return;
-  }
-  confirmBatchAction({
-    title: approved ? '批量通过' : '批量驳回',
-    content: approved
-      ? `确认通过选中的 ${ids.length} 条申请？`
-      : `确认驳回选中的 ${ids.length} 条申请？`,
-    ids,
-    run: (id) => approvePersonnelChange(id, { approved }),
-    onDone: async () => {
-      clearChecked();
-      await loadList();
-    },
-  });
-}
-
 function batchEffect() {
-  const ids = list.value
-    .filter((r) => checkedKeys.value.includes(r.id) && r.status === 1)
-    .map((r) => r.id);
+  const ids = selectedEffects.value.map((r) => r.id);
   if (ids.length === 0) {
     message.warning('请勾选已通过待生效的单据');
     return;
@@ -274,22 +368,23 @@ function batchEffect() {
     ids,
     run: (id) => effectPersonnelChange(id),
     onDone: async () => {
+      workflowChanged();
       clearChecked();
       await loadList();
     },
   });
 }
 
+useRefreshOnReturn(loadList);
 onMounted(async () => {
-  await loadMeta();
-  await loadList();
+  await Promise.all([loadList(), loadMeta()]);
 });
 </script>
 
 <template>
   <Page
     title="入转调离"
-    description="调岗调薪、离职、入职完善：申请 → 审批 → 生效"
+    description="可查看权限范围内的全部异动，只有轮到你处理的事项才会显示审批操作。"
   >
     <div class="mb-4 flex flex-wrap items-center gap-3">
       <Select
@@ -311,7 +406,7 @@ onMounted(async () => {
         placeholder="状态"
         :options="[
           { label: '待审批', value: 0 },
-          { label: '已通过', value: 1 },
+          { label: '已通过待生效', value: 1 },
           { label: '已拒绝', value: 2 },
           { label: '已撤销', value: 3 },
           { label: '已生效', value: 4 },
@@ -332,23 +427,23 @@ onMounted(async () => {
         发起申请
       </Button>
       <Button
-        v-if="canApprove"
+        v-if="selectedApprovals.length"
         type="primary"
         :disabled="checkedCount === 0"
-        @click="batchApprove(true)"
+        @click="review(selectedApprovals, true)"
       >
         批量通过
       </Button>
       <Button
-        v-if="canApprove"
+        v-if="selectedApprovals.length"
         danger
         :disabled="checkedCount === 0"
-        @click="batchApprove(false)"
+        @click="review(selectedApprovals, false)"
       >
         批量驳回
       </Button>
       <Button
-        v-if="canEffect"
+        v-if="selectedEffects.length"
         :disabled="checkedCount === 0"
         @click="batchEffect"
       >
@@ -364,7 +459,8 @@ onMounted(async () => {
       :columns="columns"
       :data-source="list"
       :loading="loading"
-      :row-selection="rowSelection"
+      :row-selection="permittedSelection"
+      :scroll="{ x: 1170 }"
       row-key="id"
       :pagination="
         hrTablePagination(pagination, {
@@ -381,60 +477,83 @@ onMounted(async () => {
           {{ summaryText(record as any) }}
         </template>
         <template v-else-if="column.key === 'status'">
-          <Tag :color="STATUS_COLOR[record.status] || 'default'">
+          <Tag
+            v-if="record.effectNote"
+            color="error"
+            :title="record.effectNote"
+          >
+            生效失败
+          </Tag>
+          <Tag v-else-if="record.actionableByMe" color="processing">
+            待我审批
+          </Tag>
+          <Tag v-else :color="STATUS_COLOR[record.status] || 'default'">
             {{
-              record.statusLabel ||
-              PERSONNEL_STATUS_MAP[record.status] ||
-              record.status
+              record.status === 0
+                ? record.currentAssigneeHint || '待审批'
+                : PERSONNEL_STATUS_MAP[record.status]
             }}
           </Tag>
+          <div
+            v-if="record.actionableByMe"
+            class="mt-1 text-xs text-muted-foreground"
+          >
+            {{ record.currentAssigneeHint }}
+          </div>
         </template>
         <template v-else-if="column.key === 'action'">
-          <Space>
+          <Space :size="0">
             <Button
-              v-if="canApprove && record.status === 0 && record.actionableByMe === true"
               type="link"
               size="small"
-              @click="onApprove(record.id, true)"
+              @click="drawer?.open('PERSONNEL', record.id)"
             >
-              通过
+              详情
             </Button>
-            <Button
-              v-if="canApprove && record.status === 0 && record.actionableByMe === true"
-              type="link"
-              size="small"
-              danger
-              @click="onApprove(record.id, false)"
+            <template v-if="canReview(record as PersonnelChangeVO)">
+              <Button
+                type="link"
+                size="small"
+                @click="review([record as PersonnelChangeVO], true)"
+              >
+                通过
+              </Button>
+              <Button
+                type="link"
+                size="small"
+                danger
+                @click="review([record as PersonnelChangeVO], false)"
+              >
+                驳回
+              </Button>
+            </template>
+            <Popconfirm
+              v-if="canActivate(record as PersonnelChangeVO)"
+              title="确认立即更新员工档案？"
+              @confirm="onEffect(record.id)"
             >
-              拒绝
-            </Button>
-            <Button
-              v-if="canEffect && record.status === 1"
-              type="link"
-              size="small"
-              @click="onEffect(record.id)"
+              <Button type="link" size="small">
+                {{ record.effectNote ? '重试生效' : '立即生效' }}
+              </Button>
+            </Popconfirm>
+            <Popconfirm
+              v-if="record.cancellableByMe"
+              title="确认撤销该申请？"
+              @confirm="onCancel(record.id)"
             >
-              生效
-            </Button>
-            <Button
-              v-if="
-                (record.status === 0 || record.status === 1) &&
-                record.cancellableByMe
-              "
-              type="link"
-              size="small"
-              @click="onCancel(record.id)"
-            >
-              撤销
-            </Button>
+              <Button type="link" size="small" danger>撤销</Button>
+            </Popconfirm>
           </Space>
         </template>
       </template>
     </Table>
 
+    <WorkflowDrawer ref="drawer" @changed="loadList" />
+    <WorkflowDecision ref="decision" @changed="loadList" />
     <Modal
       v-model:open="createOpen"
       title="发起异动申请"
+      :confirm-loading="creating"
       :width="480"
       destroy-on-close
       @ok="submitCreate"
@@ -454,6 +573,7 @@ onMounted(async () => {
         <Form.Item label="员工" required>
           <Select
             v-model:value="form.employeeId"
+            :disabled="employeeOptions.length === 1"
             :options="employeeOptions"
             :popup-match-select-width="false"
             class="w-full"
@@ -462,6 +582,12 @@ onMounted(async () => {
             show-search
           />
         </Form.Item>
+        <p
+          v-if="initialReviewer"
+          class="-mt-2 mb-4 text-sm text-muted-foreground"
+        >
+          {{ initialReviewer }}
+        </p>
         <template v-if="form.changeType === 1">
           <Form.Item label="目标部门" required>
             <Select

@@ -21,6 +21,7 @@ export interface DashboardVO {
   newHiresThisMonth: number;
   /** 待审批事项数 */
   pendingApprovals: number;
+  pendingSalaryCount?: number;
   /** 部门人数分布 */
   departmentDistribution: Record<string, number>;
   /** 当前用户所在部门人数（团队） */
@@ -36,16 +37,7 @@ export interface DashboardStats {
   departmentCount: number;
   employeeCount: number;
   onJobCount: number;
-  pendingLeaveCount: number;
-  pendingLeaves: Array<{
-    days: number;
-    employeeName?: string;
-    endTime: string;
-    id: number;
-    leaveType?: string;
-    reason: string;
-    startTime: string;
-  }>;
+  pendingApprovals: number;
   pendingSalaryCount: number;
   todayAttendanceCount: number;
   todayLateCount: number;
@@ -64,8 +56,7 @@ const EMPTY_STATS: DashboardStats = {
   departmentCount: 0,
   employeeCount: 0,
   onJobCount: 0,
-  pendingLeaveCount: 0,
-  pendingLeaves: [],
+  pendingApprovals: 0,
   pendingSalaryCount: 0,
   todayAttendanceCount: 0,
   todayLateCount: 0,
@@ -117,9 +108,8 @@ export async function getDashboardStats(): Promise<DashboardStats> {
       employeeCount: data.totalEmployees,
       onJobCount: data.totalEmployees,
       departmentCount: Object.keys(data.departmentDistribution || {}).length,
-      pendingLeaveCount: data.pendingApprovals,
-      pendingLeaves: [],
-      pendingSalaryCount: 0,
+      pendingApprovals: data.pendingApprovals,
+      pendingSalaryCount: data.pendingSalaryCount ?? 0,
       todayAttendanceCount: data.punchDays,
       todayLateCount: data.lateCount,
       todayNormalCount: data.normalCount,

@@ -25,9 +25,6 @@ import {
 import dayjs from 'dayjs';
 
 import {
-  approveAppealRequest,
-  approveFieldWorkRequest,
-  approveOvertimeRequest,
   cancelAppealRequest,
   cancelFieldWorkRequest,
   cancelOvertimeRequest,
@@ -37,9 +34,6 @@ import {
   getAppealRequests,
   getFieldWorkRequests,
   getOvertimeRequests,
-  rejectAppealRequest,
-  rejectFieldWorkRequest,
-  rejectOvertimeRequest,
 } from '#/api/hr';
 import {
   ATTENDANCE_STATUS_COLOR,
@@ -50,9 +44,18 @@ import {
 } from '#/views/hr/constants';
 import { useHrAccess } from '#/views/hr/roles';
 import { hrTablePagination } from '#/views/hr/table-utils';
+import {
+  useRefreshOnReturn,
+  workflowChanged,
+} from '#/views/hr/todo/workflow-state';
+import WorkflowDecision from '#/views/hr/todo/WorkflowDecision.vue';
+import WorkflowDrawer from '#/views/hr/todo/WorkflowDrawer.vue';
 import { useHolidayMarks } from '#/views/hr/use-holiday-marks';
 
 import '#/views/hr/hr-common.css';
+
+const decision = ref<InstanceType<typeof WorkflowDecision>>();
+const drawer = ref<InstanceType<typeof WorkflowDrawer>>();
 
 const { canFeat } = useHrAccess();
 const canApprove = computed(() => canFeat('feat.attendance.approve'));
@@ -275,6 +278,7 @@ async function submitOt() {
     workDate: start,
     workDateEnd: end,
   });
+  workflowChanged();
   message.success(
     dayCount > 1 ? `已提交 ${dayCount} 天加班申请` : '已提交加班申请',
   );
@@ -300,6 +304,7 @@ async function submitAppeal() {
     reason: appealForm.reason,
     toStatus: appealForm.toStatus,
   });
+  workflowChanged();
   message.success('已提交');
   appealModal.value = false;
   await loadAppeals();
@@ -315,11 +320,19 @@ async function submitField() {
     reason: fieldForm.reason,
     workDate: fieldForm.workDate.format('YYYY-MM-DD'),
   });
+  workflowChanged();
   message.success('已提交');
   fieldModal.value = false;
   await loadField();
 }
 
+function reloadActive() {
+  if (activeTab.value === 'overtime') return loadOvertime();
+  if (activeTab.value === 'appeal') return loadAppeals();
+  return loadField();
+}
+
+useRefreshOnReturn(reloadActive);
 onMounted(() => {
   void loadOvertime();
 });
@@ -389,17 +402,31 @@ onMounted(() => {
               {{ LEAVE_REQUEST_STATUS_MAP[record.status] }}
             </Tag>
           </template>
-          <template v-else-if="column.key === 'action' && record.status === 0">
-            <Space>
+          <template v-else-if="column.key === 'action'">
+            <Space :size="0">
+              <Button
+                size="small"
+                type="link"
+                @click="drawer?.open('OVERTIME', record.id)"
+              >
+                详情
+              </Button>
               <template v-if="canApprove && record.actionableByMe">
                 <Button
                   size="small"
                   type="link"
                   @click="
-                    approveOvertimeRequest(record.id).then(() => {
-                      message.success('已通过并写入考勤备注');
-                      loadOvertime();
-                    })
+                    decision?.open(
+                      [
+                        {
+                          bizId: record.id,
+                          bizType: 'OVERTIME',
+                          taskId: record.currentTaskId,
+                          title: `${record.employeeName} · 加班申请 #${record.id}`,
+                        },
+                      ],
+                      true,
+                    )
                   "
                 >
                   通过
@@ -409,27 +436,29 @@ onMounted(() => {
                   size="small"
                   type="link"
                   @click="
-                    rejectOvertimeRequest(record.id).then(() => {
-                      message.success('已拒绝');
-                      loadOvertime();
-                    })
+                    decision?.open(
+                      [
+                        {
+                          bizId: record.id,
+                          bizType: 'OVERTIME',
+                          taskId: record.currentTaskId,
+                          title: `${record.employeeName} · 加班申请 #${record.id}`,
+                        },
+                      ],
+                      false,
+                    )
                   "
                 >
-                  拒绝
+                  驳回
                 </Button>
               </template>
-              <span
-                v-else-if="canApprove && record.currentAssigneeHint"
-                class="text-xs text-gray-400"
-              >
-                {{ record.currentAssigneeHint }}
-              </span>
               <Button
                 v-if="record.cancellableByMe"
                 size="small"
                 type="link"
                 @click="
                   cancelOvertimeRequest(record.id).then(() => {
+                    workflowChanged();
                     message.success('已撤销');
                     loadOvertime();
                   })
@@ -506,17 +535,31 @@ onMounted(() => {
               {{ LEAVE_REQUEST_STATUS_MAP[record.status] }}
             </Tag>
           </template>
-          <template v-else-if="column.key === 'action' && record.status === 0">
-            <Space>
+          <template v-else-if="column.key === 'action'">
+            <Space :size="0">
+              <Button
+                size="small"
+                type="link"
+                @click="drawer?.open('MAKEUP', record.id)"
+              >
+                详情
+              </Button>
               <template v-if="canApprove && record.actionableByMe">
                 <Button
                   size="small"
                   type="link"
                   @click="
-                    approveAppealRequest(record.id).then(() => {
-                      message.success('已通过并回写考勤台账');
-                      loadAppeals();
-                    })
+                    decision?.open(
+                      [
+                        {
+                          bizId: record.id,
+                          bizType: 'MAKEUP',
+                          taskId: record.currentTaskId,
+                          title: `${record.employeeName} · 补卡申请 #${record.id}`,
+                        },
+                      ],
+                      true,
+                    )
                   "
                 >
                   通过
@@ -526,27 +569,29 @@ onMounted(() => {
                   size="small"
                   type="link"
                   @click="
-                    rejectAppealRequest(record.id).then(() => {
-                      message.success('已拒绝');
-                      loadAppeals();
-                    })
+                    decision?.open(
+                      [
+                        {
+                          bizId: record.id,
+                          bizType: 'MAKEUP',
+                          taskId: record.currentTaskId,
+                          title: `${record.employeeName} · 补卡申请 #${record.id}`,
+                        },
+                      ],
+                      false,
+                    )
                   "
                 >
-                  拒绝
+                  驳回
                 </Button>
               </template>
-              <span
-                v-else-if="canApprove && record.currentAssigneeHint"
-                class="text-xs text-gray-400"
-              >
-                {{ record.currentAssigneeHint }}
-              </span>
               <Button
                 v-if="record.cancellableByMe"
                 size="small"
                 type="link"
                 @click="
                   cancelAppealRequest(record.id).then(() => {
+                    workflowChanged();
                     message.success('已撤销');
                     loadAppeals();
                   })
@@ -586,17 +631,31 @@ onMounted(() => {
               {{ LEAVE_REQUEST_STATUS_MAP[record.status] }}
             </Tag>
           </template>
-          <template v-else-if="column.key === 'action' && record.status === 0">
-            <Space>
+          <template v-else-if="column.key === 'action'">
+            <Space :size="0">
+              <Button
+                size="small"
+                type="link"
+                @click="drawer?.open('FIELD', record.id)"
+              >
+                详情
+              </Button>
               <template v-if="canApprove && record.actionableByMe">
                 <Button
                   size="small"
                   type="link"
                   @click="
-                    approveFieldWorkRequest(record.id).then(() => {
-                      message.success('已通过');
-                      loadField();
-                    })
+                    decision?.open(
+                      [
+                        {
+                          bizId: record.id,
+                          bizType: 'FIELD',
+                          taskId: record.currentTaskId,
+                          title: `${record.employeeName} · 外勤申请 #${record.id}`,
+                        },
+                      ],
+                      true,
+                    )
                   "
                 >
                   通过
@@ -606,27 +665,29 @@ onMounted(() => {
                   size="small"
                   type="link"
                   @click="
-                    rejectFieldWorkRequest(record.id).then(() => {
-                      message.success('已拒绝');
-                      loadField();
-                    })
+                    decision?.open(
+                      [
+                        {
+                          bizId: record.id,
+                          bizType: 'FIELD',
+                          taskId: record.currentTaskId,
+                          title: `${record.employeeName} · 外勤申请 #${record.id}`,
+                        },
+                      ],
+                      false,
+                    )
                   "
                 >
-                  拒绝
+                  驳回
                 </Button>
               </template>
-              <span
-                v-else-if="canApprove && record.currentAssigneeHint"
-                class="text-xs text-gray-400"
-              >
-                {{ record.currentAssigneeHint }}
-              </span>
               <Button
                 v-if="record.cancellableByMe"
                 size="small"
                 type="link"
                 @click="
                   cancelFieldWorkRequest(record.id).then(() => {
+                    workflowChanged();
                     message.success('已撤销');
                     loadField();
                   })
@@ -640,6 +701,8 @@ onMounted(() => {
       </Table>
     </Tabs.TabPane>
   </Tabs>
+  <WorkflowDecision ref="decision" @changed="reloadActive" />
+  <WorkflowDrawer ref="drawer" @changed="reloadActive" />
 
   <Modal v-model:open="otModal" title="提交加班申请" @ok="submitOt">
     <Form layout="vertical">

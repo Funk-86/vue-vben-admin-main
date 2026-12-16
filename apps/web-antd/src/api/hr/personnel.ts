@@ -36,6 +36,12 @@ export interface PersonnelChangeVO {
   toRoleCode?: string;
   cancellableByMe?: boolean;
   actionableByMe?: boolean;
+  effectiveByMe?: boolean;
+  salaryVisible?: boolean;
+  currentTaskId?: number;
+  currentAssigneeHint?: string;
+  currentNodeLabel?: string;
+  effectNote?: string;
 }
 
 export async function getPersonnelChanges(
@@ -65,7 +71,7 @@ export async function createPersonnelChange(data: {
 
 export async function approvePersonnelChange(
   id: number,
-  data: { approved: boolean; approveRemark?: string },
+  data: { approved: boolean; approveRemark?: string; taskId?: number },
 ) {
   return requestClient.post(`/personnel-changes/${id}/approve`, data);
 }

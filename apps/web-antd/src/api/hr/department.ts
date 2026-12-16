@@ -6,6 +6,12 @@ export async function getDepartmentTree() {
   return requestClient.get<DepartmentVO[]>('/departments');
 }
 
+export function getDepartmentLeaders(id: number) {
+  return requestClient.get<{ label: string; value: number }[]>(
+    `/departments/${id}/leader-options`,
+  );
+}
+
 export async function getDepartmentById(id: number) {
   return requestClient.get<DepartmentVO>(`/departments/${id}`);
 }
@@ -26,6 +32,7 @@ export async function updateDepartment(
   data: {
     deptName: string;
     leaderId?: null | number;
+    parentId?: number;
     sortOrder?: number;
     status?: number;
   },
